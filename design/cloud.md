@@ -98,7 +98,7 @@ gcloud compute instances create qianliyan-cloud --zone us-west1-a --machine-type
 
 没有域名也能跑：脚本默认用 `<IP 换成短横线>.sslip.io`（例如 `34-1-2-3.sslip.io`）当主机名，Let's Encrypt 能给它签证书。有自己的域名时，加两条 A 记录（`qly.example.com` 和 `turn.qly.example.com` 都指向那个 IP），再给虚拟机加元数据 `qly-host=qly.example.com`，重启即可。
 
-密钥：TURN 密钥在虚拟机第一次启动时现场生成，只存在 `/etc/qianliyan/cloud.env`（root，0600），不进 git，也不出那台机器。想限制谁能开房间，设元数据 `qly-host-keys`（逗号分隔），头显在 `host` 消息里带上其中一个。
+密钥：TURN 密钥在虚拟机第一次启动时现场生成，只存在 `/etc/qianliyan/cloud.env`（root，0600），不进 git，也不出那台机器。谁能开房间：设元数据 `qly-host-keys`（逗号分隔的密钥），App 构建时用 `-Pqly.cloudKey=…` 带上其中一个，头显在 `host` 消息里出示。**正式用一定要设**——不设的话，任何找到这台服务器的人都能开房间、拿到中继凭据（有配额和每路 4 Mbps 的上限，但流量费是你的）。密钥打在 APK 里能被拆出来，所以它只是第一道门槛；更稳的做法是以后让开房间和许可证挂钩（激活过的设备才发凭据）。
 
 本地开发：
 

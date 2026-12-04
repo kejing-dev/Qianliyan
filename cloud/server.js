@@ -51,13 +51,14 @@ const TURN_TTL_S = +env('TURN_TTL_S', 4 * 3600);
 const HOST_KEYS = env('HOST_KEYS', '').split(',').map(s => s.trim()).filter(Boolean);
 
 const MAX_ROOMS = +env('MAX_ROOMS', 200);
+const MAX_ROOMS_PER_IP = +env('MAX_ROOMS_PER_IP', 8);     // one site's headsets share an address; a flood from one does not fill the server
 const HOST_GRACE_MS = +env('HOST_GRACE_MS', 60_000);   // a host that dropped may take its room back
 const ROOM_IDLE_MS = +env('ROOM_IDLE_MS', 12 * 3600_000);
 const WRONG_TRIES = 8, WRONG_WINDOW_MS = 5 * 60_000;
 const MAX_MESSAGE = 64 * 1024;
 const FORWARDED = new Set(['offer', 'answer', 'candidate', 'restart']);
 
-/** code -> {code, host, guest, hostResume, guestResume, hostGoneAt, touched} */
+/** code -> {code, ip, host, guest, hostResume, guestResume, hostGoneAt, touched} */
 const rooms = new Map();
 /** ip -> {n, since} wrong codes */
 const wrong = new Map();
@@ -118,9 +119,11 @@ function onHost(ws, m) {
     if (room.host && room.host !== ws) { room.host.room = null; try { room.host.close(1000, 'replaced'); } catch {} }
   } else {
     if (rooms.size >= MAX_ROOMS) { send(ws, { t: 'reject', reason: 'full' }); return; }
+    let mine = 0; for (const r of rooms.values()) if (r.ip === ws.ip) mine++;
+    if (mine >= MAX_ROOMS_PER_IP) { send(ws, { t: 'reject', reason: 'full' }); return; }
     const code = newCode();
     if (!code) { send(ws, { t: 'reject', reason: 'full' }); return; }
-    room = { code, host: null, guest: null, hostResume: token(), guestResume: null, hostGoneAt: 0, touched: Date.now() };
+    room = { code, ip: ws.ip, host: null, guest: null, hostResume: token(), guestResume: null, hostGoneAt: 0, touched: Date.now() };
     rooms.set(code, room);
     log('room opened', code, 'rooms=' + rooms.size);
   }

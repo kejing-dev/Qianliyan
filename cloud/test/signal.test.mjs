@@ -12,7 +12,7 @@ let proc;
 
 before(async () => {
   proc = spawn(process.execPath, [path.join(here, '..', 'server.js')], {
-    env: { ...process.env, PORT: String(PORT), BIND: '127.0.0.1', TURN_HOST: 'turn.test', TURN_SECRET: 's3cret', TURN_TLS_PORT: '5349', HOST_KEYS: 'k1,k2', HOST_GRACE_MS: '400' },
+    env: { ...process.env, PORT: String(PORT), BIND: '127.0.0.1', TURN_HOST: 'turn.test', TURN_SECRET: 's3cret', TURN_TLS_PORT: '5349', HOST_KEYS: 'k1,k2', HOST_GRACE_MS: '400', MAX_ROOMS_PER_IP: '6' },
     stdio: 'ignore',
   });
   for (let i = 0; i < 50; i++) {
@@ -112,4 +112,11 @@ test('too many wrong codes lock the address out', async () => {
   let last;
   for (let i = 0; i < 12; i++) { const [c, m] = await join('99999' + (i % 10)); last = m; c.close(); if (m.reason === 'locked') break; }
   assert.equal(last.reason, 'locked');
+});
+
+test('one address cannot open rooms without end', async () => {
+  const open = []; let last;
+  for (let i = 0; i < 9; i++) { const [c, m] = await host(); open.push(c); last = m; if (m.t === 'reject') break; }
+  assert.deepEqual(last, { t: 'reject', reason: 'full' });
+  for (const c of open) c.close();
 });

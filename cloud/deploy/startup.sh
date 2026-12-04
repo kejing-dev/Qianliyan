@@ -16,7 +16,9 @@
 #   qly-host    public host name, e.g. qly.example.com. Default: <external-ip-with-dashes>.sslip.io
 #   qly-ref     git branch or tag of the repository to run. Default: main
 #   qly-repo    repository URL. Default: https://github.com/kejing-dev/Qianliyan.git
-#   qly-host-keys  comma list of keys a headset must present to open a room. Default: none (open)
+#   qly-host-keys  comma list of keys a headset must present to open a room (the app gets one at build time,
+#                  -Pqly.cloudKey). Default: none — then anyone who finds the server can open rooms and use the relay
+#                  within the quotas below, so set one for anything beyond a test.
 # Secrets: the TURN secret is generated here on first boot and stays in /etc/qianliyan/cloud.env (root, 0600).
 set -euo pipefail
 exec > >(tee -a /var/log/qianliyan-startup.log) 2>&1
@@ -183,6 +185,8 @@ no-multicast-peers
 stale-nonce=600
 total-quota=200
 user-quota=12
+# bytes per second for one relayed session (4 Mbit/s): a call needs under 3, a stolen credential cannot do much more
+max-bps=500000
 # the relay must never be a way into private networks or the cloud metadata service (loopback is refused by default)
 denied-peer-ip=0.0.0.0-0.255.255.255
 denied-peer-ip=10.0.0.0-10.255.255.255
