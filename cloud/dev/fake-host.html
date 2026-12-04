@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>千里眼 · 假头显（仅测试）</title>
+<style>
+  body{margin:0;background:#101418;color:#e8eaed;font:14px/20px system-ui,sans-serif;padding:20px}
+  h1{font-size:18px;margin:0 0 4px} .sub{color:#9aa0a6;margin-bottom:16px}
+  #code{font:700 44px/52px ui-monospace,monospace;letter-spacing:8px;color:#ffe14d}
+  canvas{display:block;margin-top:16px;border-radius:12px;max-width:640px;width:100%}
+  pre{color:#9aa0a6;white-space:pre-wrap}
+</style>
+</head>
+<body>
+<h1>假头显 · stand-in for the headset</h1>
+<div class="sub">只用于在没有头显时测试云端链路：开房间、发一路合成画面和提示音、回应专家台的协议。不是产品的一部分。<br>
+  参数：<code>?relay=1</code> 只走中继 · <code>?mic=1</code> 用真麦克风 · <code>?key=…</code> 主机密钥</div>
+<div>连接码 <span id="code">······</span></div>
+<canvas id="cam" width="640" height="480"></canvas>
+<pre id="log"></pre>
+<script>
+(function(){
+  'use strict';
+  const q = new URLSearchParams(location.search);
+  const relayOnly = q.get('relay') === '1';
+  const W = 640, H = 480, FX = 407, FY = 407;
+  const cam = document.getElementById('cam'), g = cam.getContext('2d');
+  const logEl = document.getElementById('log');
+  const log = (...a) => { logEl.textContent = (new Date().toISOString().slice(11, 23) + ' ' + a.join(' ') + '\n' + logEl.textContent).slice(0, 4000); };
+
+  let sig = null, pc = null, dc = null, ice = [], code = null, resume = null, session = null, route = null;
+  let strokes = [], pointer = null, pointerAt = 0, expertMuted = false, frames = 0, pings = 0, offers = 0, ended = false;
+  let audioStream = null, early = [];
+
+  // synthetic picture: a clock and a moving bar, plus whatever the expert draws (so the round trip is visible)
+  function paint(){
+    const t = performance.now();
+    g.fillStyle = '#1b2733'; g.fillRect(0, 0, W, H);
+    g.fillStyle = '#2f4a63'; for (let i = 0; i < 8; i++) g.fillRect(i * 80, 0, 2, H);
+    g.fillStyle = '#4fc3f7'; g.fillRect((t / 8) % W, H - 60, 40, 40);
+    g.fillStyle = '#e8eaed'; g.font = '700 36px ui-monospace,monospace'; g.fillText(new Date().toISOString().slice(11, 23), 24, 56);
+    g.font = '16px system-ui'; g.fillText('假头显 fake host · frame ' + frames, 24, 86);
+    g.lineCap = 'round'; g.lineJoin = 'round';
+    for (const s of strokes) {
+      if (!s.pts.length) continue;
+      g.strokeStyle = s.color; g.lineWidth = s.width * (W / 1280); g.beginPath();
+      s.pts.forEach(([x, y], i) => { if (i) g.lineTo(x * W, y * H); else g.moveTo(x * W, y * H); });
+      if (s.pts.length === 1) g.lineTo(s.pts[0][0] * W + 0.1, s.pts[0][1] * H);
+      g.stroke();
+    }
+    if (pointer && t - pointerAt < 700) { g.fillStyle = '#ffe14d'; g.beginPath(); g.arc(pointer[0] * W, pointer[1] * H, 6, 0, Math.PI * 2); g.fill(); }
+    frames++;
+  }
+  setInterval(paint, 66);
+  const videoStream = cam.captureStream(15);
+
+  async function getAudio(){
+    if (audioStream) return audioStream;
+    if (q.get('mic') === '1') { audioStream = await navigator.mediaDevices.getUserMedia({audio: true}); return audioStream; }
+    // a soft beep every second, so the expert side has something to hear and measure
+    const ctx = new AudioContext(), dest = ctx.createMediaStreamDestination(), osc = ctx.createOscillator(), gain = ctx.createGain();
+    osc.frequency.value = 440; gain.gain.value = 0; osc.connect(gain); gain.connect(dest); osc.start();
+    setInterval(() => { const t0 = ctx.currentTime; gain.gain.setValueAtTime(0.25, t0); gain.gain.setValueAtTime(0, t0 + 0.5); }, 1000);
+    audioStream = dest.stream; return audioStream;
+  }
+
+  const sigSend = o => { if (sig && sig.readyState === 1) sig.send(JSON.stringify(o)); };
+  const send = o => { if (dc && dc.readyState === 'open') dc.send(JSON.stringify(o)); };
+  const stateMsg = () => ({t:'state', phase:'live', share:true, pen:false, data:'normal', reason:'readback', fade:false,
+    strokes: strokes.map(s => ({id:s.id, owner:s.owner, color:s.color, width:s.width, pts:s.pts})), workerMuted:false, expertMuted, workerMic:true});
+
+  function openSignal(){
+    sig = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/signal');
+    sig.onopen = () => sigSend({t:'host', key: q.get('key') || undefined, resume});
+    sig.onmessage = ev => onSignal(JSON.parse(ev.data));
+    sig.onclose = () => { log('signal closed'); if (!ended) setTimeout(openSignal, 2000); };
+  }
+  function onSignal(m){
+    switch (m.t) {
+      case 'room': code = m.code; resume = m.resume; ice = m.ice || []; document.getElementById('code').textContent = code; log('room', code, 'ice servers', ice.length); break;
+      case 'reject': log('rejected', m.reason); ended = true; break;
+      case 'peer': log('peer', m.on ? 'here' : 'left'); break;
+      case 'restart': offer(); break;
+      case 'answer':
+        if (pc) pc.setRemoteDescription({type:'answer', sdp: m.sdp}).then(() => { for (const c of early.splice(0)) pc.addIceCandidate(c).catch(() => {}); }).catch(e => log('answer', e));
+        break;
+      case 'candidate':
+        // a candidate can overtake the answer: keep it until the answer is applied
+        if (!m.candidate) break;
+        if (pc && pc.remoteDescription) pc.addIceCandidate(m.candidate).catch(() => {}); else early.push(m.candidate);
+        break;
+      case 'ice': ice = m.ice || ice; break;
+    }
+  }
+  async function offer(){
+    offers++;
+    if (pc) { try { pc.close(); } catch(e){} }
+    const p = new RTCPeerConnection({iceServers: ice, iceTransportPolicy: relayOnly ? 'relay' : 'all'});
+    pc = p; route = null; early = [];
+    p.onicecandidate = e => { if (e.candidate) sigSend({t:'candidate', candidate: e.candidate.toJSON()}); };
+    p.onconnectionstatechange = () => { log('pc', p.connectionState); if (p.connectionState === 'connected') readRoute(p); };
+    p.ontrack = e => { const a = new Audio(); a.srcObject = new MediaStream([e.track]); a.play().catch(() => {}); window.host.remoteAudio = e.track; };
+    const a = await getAudio();
+    p.addTrack(videoStream.getVideoTracks()[0], videoStream);
+    p.addTrack(a.getAudioTracks()[0], a);
+    const c = p.createDataChannel('qly', {ordered: true});
+    dc = c;
+    c.onmessage = ev => onMessage(JSON.parse(ev.data));
+    c.onclose = () => log('dc closed');
+    await p.setLocalDescription(await p.createOffer());
+    sigSend({t:'offer', sdp: p.localDescription.sdp});
+  }
+  async function readRoute(p){
+    const stats = await p.getStats(); let pair = null;
+    stats.forEach(r => { if (r.type === 'transport' && r.selectedCandidatePairId) pair = stats.get(r.selectedCandidatePairId); });
+    if (!pair) return;
+    const l = stats.get(pair.localCandidateId) || {}, r = stats.get(pair.remoteCandidateId) || {};
+    route = {local: l.candidateType, remote: r.candidateType, protocol: l.relayProtocol || l.protocol, relay: l.candidateType === 'relay' || r.candidateType === 'relay'};
+    log('route', JSON.stringify(route));
+  }
+  function onMessage(m){
+    switch (m.t) {
+      case 'hello':
+        if (m.session && m.session === session) { send({t:'welcome', session, imageW:W, imageH:H, fx:FX, fy:FY, fps:15, link:'cloud', demo:true, https:true}); send(stateMsg()); break; }
+        if (m.pin !== code) { send({t:'reject', reason:'pin'}); break; }
+        session = 's' + Math.random().toString(36).slice(2, 10); strokes = [];
+        send({t:'welcome', session, imageW:W, imageH:H, fx:FX, fy:FY, fps:15, link:'cloud', demo:true, https:true}); send(stateMsg());
+        log('expert welcomed', session); break;
+      case 'ping': pings++; send({t:'pong', ts: m.ts, hs: performance.now()}); break;
+      case 'stroke.begin': strokes = strokes.filter(s => s.id !== m.id); strokes.push({id:m.id, owner:m.owner || 'expert', color:m.color || '#FFE14D', width:m.width || 6, pts:(m.pts || []).slice()}); break;
+      case 'stroke.point': { const s = strokes.find(x => x.id === m.id); if (s) s.pts.push(...(m.pts || [])); break; }
+      case 'undo': strokes = strokes.filter(s => s.id !== m.id); break;
+      case 'clear': strokes = []; break;
+      case 'pointer': pointer = [m.x, m.y]; pointerAt = performance.now(); break;
+      case 'mute': expertMuted = !!m.on; send(stateMsg()); break;
+      case 'end': send({t:'end', reason:'expert'}); session = null; strokes = []; log('expert ended the session'); break;
+    }
+  }
+  window.host = {
+    state: () => ({code, session, pc: pc ? pc.connectionState : 'none', ice: pc ? pc.iceConnectionState + '/' + pc.iceGatheringState + '/' + pc.signalingState : 'none', dc: dc ? dc.readyState : 'none', strokes: strokes.length, points: strokes.reduce((n, s) => n + s.pts.length, 0),
+      pings, offers, route, relayOnly, expertMuted, hasRemoteAudio: !!window.host.remoteAudio}),
+    /** A worker stroke, as the headset would send one. */
+    draw: () => { const id = 'w' + Date.now().toString(36); const s = {id, owner:'worker', color:'#7FC8FF', width:6, pts:[[0.2,0.5],[0.4,0.6],[0.6,0.5]]}; strokes.push(s); send({t:'stroke.begin', ...s}); send({t:'stroke.end', id}); },
+    dropPc: () => { if (pc) pc.close(); },
+    remoteAudio: null
+  };
+  openSignal();
+})();
+</script>
+</body>
+</html>
