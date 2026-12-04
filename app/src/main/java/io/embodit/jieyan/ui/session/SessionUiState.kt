@@ -3,6 +3,8 @@ package io.embodit.jieyan.ui.session
 import io.embodit.jieyan.domain.CameraIntrinsics
 import io.embodit.jieyan.domain.DataState
 import io.embodit.jieyan.domain.ExpertMic
+import io.embodit.jieyan.domain.LicenseError
+import io.embodit.jieyan.domain.LicenseStatus
 import io.embodit.jieyan.domain.VideoError
 import io.embodit.jieyan.domain.Owner
 import io.embodit.jieyan.domain.Phase
@@ -66,6 +68,17 @@ data class SessionUiState(
     val cloudCode: String? = null,
     /** `off`, `connecting`, `ready` or `down`. */
     val cloudStatus: String = "off",
+    // ---- activation (design/license.md)
+    /** OFF = this build has no license server; NEEDED / CHECKING / EXPIRED put the activation card in the lobby. */
+    val license: LicenseStatus = LicenseStatus.OFF,
+    /** Why the last code was not accepted (A3). */
+    val licenseError: LicenseError = LicenseError.NONE,
+    /** The server's own wording for [licenseError], when it sent one. */
+    val licenseMessage: String? = null,
+    /** What stands in the code field. */
+    val licenseDraft: String = "",
+    /** Whole days until the accepted code runs out; null = no end date (or not active). */
+    val licenseDaysLeft: Int? = null,
 ) {
     val shareOn: Boolean
         get() = phase == Phase.LIVE
@@ -108,6 +121,9 @@ data class SessionUiState(
     val designState: String
         get() =
             when {
+                phase == Phase.LOBBY && license == LicenseStatus.CHECKING -> "A2"
+                phase == Phase.LOBBY && license == LicenseStatus.EXPIRED -> if (licenseError == LicenseError.NONE) "A4" else "A3"
+                phase == Phase.LOBBY && license == LicenseStatus.NEEDED -> if (licenseError == LicenseError.NONE) "A1" else "A3"
                 phase == Phase.LOBBY && (cameraNeedsSettings && !permissionGranted || micNeedsSettings && !micGranted) -> "S2s"
                 phase == Phase.LOBBY && !permissionGranted -> "S2"
                 phase == Phase.LOBBY && !micGranted -> "S2m"
@@ -152,6 +168,11 @@ sealed class SessionEvent {
 
     data object MicGrantClicked : SessionEvent()
 
+    // activation card
+    data class LicenseTyped(val text: String) : SessionEvent()
+
+    data object LicenseSubmitted : SessionEvent()
+
     // visor glass (worker's pen), normalised coordinates
     data class GlassStrokeBegin(val at: StrokePoint) : SessionEvent()
 
@@ -185,4 +206,10 @@ sealed class SessionEvent {
 
     /** v3 hooks: mute / speak / expert mic / voice drop / https / permission never-ask / picture error reason. */
     data class DebugVoice(val what: String, val arg: String) : SessionEvent()
+
+    /**
+     * Activation hooks: `backend` swaps the license server for [backend] (null = the build's own);
+     * `reset` forgets the accepted code; `expire` / `days` move its end date ([arg] = days from now).
+     */
+    data class DebugLicense(val what: String, val arg: String = "", val backend: io.embodit.jieyan.domain.LicenseBackend? = null) : SessionEvent()
 }

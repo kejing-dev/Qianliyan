@@ -246,6 +246,22 @@ The emulator's PIN: `tools/dev.sh cmd dump` -> `DUMP {... "pin":"1234" ...}` (or
   On macOS an idle headless Chrome naps (a connect takes 10 s): the e2e keeps each page awake with CDP calls and
   runs one Chrome per page.
 
+## Activation (2026-12-04, design/license.md) — the headset asks for a code
+
+- State: UI and state machine done and emulator-verified; **no client for the license server yet** (its interface is
+  behind a login and has not been read). `LicenseBackends.forBuild()` returns null, so every build runs without the
+  gate. Do not write a client from a guess: read the real interface first (design/license.md §4).
+- With a backend: lobby shows `ActivationCard` (A1 needed · A2 checking · A3 refused · A4 expired) in the lobby
+  panel instead of the pairing card; `onHello` rejects with `license`; `startCloud()` opens no room. After a grant
+  the pairing card carries `LicenseBadge`. Expiry is only applied in the lobby (`licenseCheck`, 30 s).
+- Files: `domain/License.kt` (rules, `LicenseBackend`), `platform/license/` (store, backend factory, device id),
+  `ui/session/components/ActivationCard.kt`, the "activation" section of `SessionViewModel`.
+- Debug: `license` s=`on [ms]` (gate on with `ScriptedLicense`; codes starting OK / OK7 / USED / OLD / NET / ERR
+  script the answer) · `off` · `type <code>` · `submit` · `reset` · `expire` · `days <n>`; `ui` s=activate.
+  `dump` has `license`, `licenseError`, `licenseDaysLeft`, `licenseDraft`, `licenseCode` (masked).
+- Tests: `sh ./gradlew testDebugUnitTest` (`LicenseRulesTest`). Not verified: the system keyboard on the field in a
+  headset (the emulator cannot click a spatial panel; text was injected with `license type`).
+
 ## Debug commands (debug build only)
 
 `adb -s emulator-5560 shell "am broadcast -a io.embodit.jieyan.DEBUG -p io.embodit.jieyan --es cmd NAME [--es s 'text'] [--es a 'numbers']"`
@@ -262,7 +278,8 @@ or `tools/dev.sh cmd NAME [text] [numbers]`. One `Jieyan` log line answers each.
 | `data` | s=normal\|stale\|error | picture state, sticky until `data normal` |
 | `reconnect` | s=on\|off\|timeout | socket dropped / back / 30 s passed |
 | `perm` | s=denied\|granted | camera permission result |
-| `ui` | s=pen\|undo\|clear\|share\|end\|confirm_yes\|confirm_no\|grant | press a control by name |
+| `license` | s=on [ms]\|off\|type <code>\|submit\|reset\|expire\|days <n> | activation gate with a scripted server (see Activation) |
+| `ui` | s=pen\|undo\|clear\|share\|end\|confirm_yes\|confirm_no\|grant\|activate | press a control by name |
 | `dump` | | `DUMP {json}` (also files/dump.json) |
 | `pose` / `panels` / `bounds` / `park` | | head pose / panel pool / control bounds / re-park the lazy-follow panels |
 

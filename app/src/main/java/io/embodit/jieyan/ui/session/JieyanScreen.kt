@@ -67,6 +67,7 @@ fun JieyanScreen() {
                             "confirm_yes" -> SessionEvent.EndConfirmed.takeIf { s.confirmingEnd }
                             "confirm_no" -> SessionEvent.EndCancelled.takeIf { s.confirmingEnd }
                             "grant" -> SessionEvent.GrantClicked.takeIf { s.lobbyShown && !s.permissionGranted }
+                            "activate" -> SessionEvent.LicenseSubmitted.takeIf { s.lobbyShown && s.license.blocksPairing }
                             else -> null
                         } ?: return false
                     viewModel.onEvent(event)

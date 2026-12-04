@@ -11,6 +11,12 @@ import androidx.lifecycle.ViewModelProvider
 import io.embodit.jieyan.domain.CameraIntrinsics
 import io.embodit.jieyan.domain.DataState
 import io.embodit.jieyan.domain.ExpertMic
+import io.embodit.jieyan.domain.LicenseBackend
+import io.embodit.jieyan.domain.LicenseError
+import io.embodit.jieyan.domain.LicenseGrant
+import io.embodit.jieyan.domain.LicenseReply
+import io.embodit.jieyan.domain.LicenseRules
+import io.embodit.jieyan.domain.LicenseStatus
 import io.embodit.jieyan.domain.Owner
 import io.embodit.jieyan.domain.Phase
 import io.embodit.jieyan.domain.Pin
@@ -27,6 +33,9 @@ import io.embodit.jieyan.platform.camera.CameraSources
 import io.embodit.jieyan.platform.camera.SyntheticCameraSource
 import io.embodit.jieyan.platform.camera.VstReadbackCameraSource
 import io.embodit.jieyan.platform.camera.VstSize
+import io.embodit.jieyan.platform.license.DeviceId
+import io.embodit.jieyan.platform.license.LicenseBackends
+import io.embodit.jieyan.platform.license.LicenseStore
 import io.embodit.jieyan.BuildConfig
 import io.embodit.jieyan.platform.net.AssistServer
 import io.embodit.jieyan.platform.net.CloudLink
@@ -37,6 +46,7 @@ import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONObject
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -86,6 +96,15 @@ class SessionViewModel(private val context: Context) :
 
     /** The running call uses WebRTC's audio (a cloud expert), not [voice]. */
     private var cloudVoice = false
+
+    /** The license server's client; null = this build has no activation gate (design/license.md). */
+    private var licenseBackend: LicenseBackend? = LicenseBackends.forBuild()
+    private val licenseStore = LicenseStore(context)
+    private var licenseGrant: LicenseGrant? = null
+    private val licenseIo = Executors.newSingleThreadExecutor { r -> Thread(r, "jieyan-license").apply { isDaemon = true } }
+
+    /** Counts the tries; an answer to an older one (or one that arrives after stop) is dropped. */
+    private var licenseTry = 0
     private var camera: CameraSource? = null
     private var cameraRunning = false
     private var started = false
@@ -147,8 +166,14 @@ class SessionViewModel(private val context: Context) :
         CameraPermission.listener = { r -> main.post { onPermission(r) } }
         val httpsOn = tls.start()
         server.httpsAvailable = httpsOn
+        licenseGrant = if (licenseBackend != null) licenseStore.load() else null
         update {
             copy(
+                license = licenseAtRest(),
+                licenseDaysLeft = LicenseRules.daysLeft(licenseGrant, System.currentTimeMillis()),
+                licenseError = LicenseError.NONE,
+                licenseMessage = null,
+                licenseDraft = "",
                 pin = Pin.random(),
                 address = NetworkAddress.lanIp()?.let { "$it:${AssistServer.PORT}" },
                 permissionGranted = cam.name == "synthetic" || perm.camera,
@@ -167,6 +192,7 @@ class SessionViewModel(private val context: Context) :
         main.postDelayed(addressCheck, ADDRESS_CHECK_MS)
         main.postDelayed(permissionCheck, PERMISSION_CHECK_MS)
         main.postDelayed(fpsTick, FPS_TICK_MS)
+        main.postDelayed(licenseCheck, LICENSE_CHECK_MS)
         // v3 C9: ask for camera + microphone at launch (once per run; the lobby rows ask again)
         if ((!perm.camera && !perm.cameraNever && cam.name != "synthetic") || (!perm.mic && !perm.micNever)) {
             CameraPermission.request(context)
@@ -197,8 +223,11 @@ class SessionViewModel(private val context: Context) :
         openStrokes.clear()
         session = null
         fakeExpert = false
+        licenseTry++
         update {
             SessionUiState(
+                license = licenseAtRest(),
+                licenseDaysLeft = licenseDaysLeft,
                 pin = pin,
                 address = address,
                 permissionGranted = permissionGranted,
@@ -236,6 +265,12 @@ class SessionViewModel(private val context: Context) :
                 if (ui.cameraNeedsSettings) CameraPermission.openSettings(context) else CameraPermission.request(context, Manifest.permission.CAMERA)
             SessionEvent.MicGrantClicked ->
                 if (ui.micNeedsSettings) CameraPermission.openSettings(context) else CameraPermission.request(context, Manifest.permission.RECORD_AUDIO)
+            is SessionEvent.LicenseTyped ->
+                if (ui.license.blocksPairing && ui.license != LicenseStatus.CHECKING) {
+                    update { copy(licenseDraft = event.text.take(LicenseRules.MAX_CODE + 16), licenseError = LicenseError.NONE, licenseMessage = null) }
+                }
+            SessionEvent.LicenseSubmitted -> submitLicense()
+            is SessionEvent.DebugLicense -> debugLicense(event)
             is SessionEvent.GlassStrokeBegin -> beginLiveStroke(event.at)
             is SessionEvent.GlassStrokePoint -> addLivePoint(event.at)
             SessionEvent.GlassStrokeEnd -> endLiveStroke()
@@ -478,6 +513,7 @@ class SessionViewModel(private val context: Context) :
             resumeAfterReconnect()
             return AssistServer.HelloResult.Welcome(session, welcomeJson(session), stateJson())
         }
+        if (ui.license.blocksPairing) return AssistServer.HelloResult.Reject("license")
         if (ui.pinLocked) return AssistServer.HelloResult.Reject("locked")
         if (ui.phase != Phase.LOBBY && !ui.lobbyShown) return AssistServer.HelloResult.Reject("busy")
         // the cloud room's code is that link's PIN (the server already matched it; this is the second check)
@@ -616,7 +652,8 @@ class SessionViewModel(private val context: Context) :
 
     private fun startCloud() {
         cloud?.stop()
-        val url = cloudUrl()
+        // no room (so no code to type) before the headset is activated
+        val url = cloudUrl().takeUnless { ui.license.blocksPairing }
         if (url == null) {
             cloud = null
             update { copy(cloudHost = null, cloudCode = null, cloudStatus = "off") }
@@ -638,6 +675,102 @@ class SessionViewModel(private val context: Context) :
 
     /** Worker thread; the same path as the voice engine's levels. */
     override fun onCloudLevels(self: Float, remote: Float) = onLevels(self, remote)
+
+    // =========================================================================================
+    // activation (design/license.md)
+    // =========================================================================================
+
+    /** Status with no request under way. */
+    private fun licenseAtRest(): LicenseStatus = LicenseRules.status(licenseBackend != null, licenseGrant, System.currentTimeMillis())
+
+    private fun submitLicense() {
+        val backend = licenseBackend ?: return
+        if (!ui.license.blocksPairing || ui.license == LicenseStatus.CHECKING) return
+        val code = LicenseRules.normalise(ui.licenseDraft)
+        if (code.isEmpty()) {
+            update { copy(licenseError = LicenseError.EMPTY, licenseMessage = null) }
+            return
+        }
+        val n = ++licenseTry
+        update { copy(license = LicenseStatus.CHECKING, licenseError = LicenseError.NONE, licenseMessage = null) }
+        JieyanLog.i("LICENSE try code=${LicenseRules.mask(code)}")
+        logState("license-checking")
+        val device = DeviceId.of(context)
+        licenseIo.execute {
+            val reply = runCatching { backend.activate(code, device) }.getOrElse { LicenseReply.Unreachable }
+            main.post { if (n == licenseTry && started) onLicenseReply(code, reply) }
+        }
+    }
+
+    private fun onLicenseReply(code: String, reply: LicenseReply) {
+        val now = System.currentTimeMillis()
+        val answer = if (reply is LicenseReply.Granted && reply.expiresAtMs != null && reply.expiresAtMs <= now) LicenseReply.Refused(LicenseError.EXPIRED) else reply
+        when (answer) {
+            is LicenseReply.Granted -> {
+                val grant = LicenseGrant(code, answer.expiresAtMs, now)
+                licenseGrant = grant
+                licenseStore.save(grant)
+                update { copy(license = LicenseStatus.ACTIVE, licenseDaysLeft = LicenseRules.daysLeft(grant, now), licenseError = LicenseError.NONE, licenseMessage = null, licenseDraft = "") }
+                JieyanLog.i("LICENSE active days=${ui.licenseDaysLeft}")
+                startCloud()
+            }
+            is LicenseReply.Refused -> {
+                update { copy(license = licenseAtRest(), licenseError = answer.error, licenseMessage = answer.message?.trim()?.take(60)?.takeIf { it.isNotEmpty() }) }
+                JieyanLog.i("LICENSE refused ${answer.error.wire}")
+            }
+            LicenseReply.Unreachable -> {
+                update { copy(license = licenseAtRest(), licenseError = LicenseError.NETWORK, licenseMessage = null) }
+                JieyanLog.i("LICENSE unreachable")
+            }
+        }
+        logState("license-${ui.license.wire}")
+    }
+
+    /** The term can end while the app stands in the lobby; a running call is never cut by it. */
+    private val licenseCheck =
+        object : Runnable {
+            override fun run() {
+                if (ui.license == LicenseStatus.ACTIVE) {
+                    val now = System.currentTimeMillis()
+                    if (LicenseRules.status(true, licenseGrant, now) == LicenseStatus.EXPIRED) {
+                        if (ui.phase == Phase.LOBBY) {
+                            update { copy(license = LicenseStatus.EXPIRED, licenseDaysLeft = 0) }
+                            startCloud()
+                            logState("license-expired")
+                        }
+                    } else {
+                        val days = LicenseRules.daysLeft(licenseGrant, now)
+                        if (days != ui.licenseDaysLeft) update { copy(licenseDaysLeft = days) }
+                    }
+                }
+                main.postDelayed(this, LICENSE_CHECK_MS)
+            }
+        }
+
+    private fun debugLicense(event: SessionEvent.DebugLicense) {
+        val now = System.currentTimeMillis()
+        when (event.what) {
+            "backend" -> {
+                licenseBackend = event.backend ?: LicenseBackends.forBuild()
+                licenseGrant = if (licenseBackend != null) licenseStore.load() else null
+            }
+            "reset" -> {
+                licenseStore.clear()
+                licenseGrant = null
+            }
+            "expire", "days" -> {
+                val days = if (event.what == "expire") 0L else (event.arg.toLongOrNull() ?: 30L)
+                val grant = (licenseGrant ?: return).copy(expiresAtMs = if (days <= 0) now - 1 else now + days * LicenseRules.DAY_MS)
+                licenseGrant = grant
+                licenseStore.save(grant)
+            }
+            else -> return
+        }
+        licenseTry++
+        update { copy(license = licenseAtRest(), licenseDaysLeft = LicenseRules.daysLeft(licenseGrant, now), licenseError = LicenseError.NONE, licenseMessage = null, licenseDraft = "") }
+        if (started && ui.phase == Phase.LOBBY) startCloud()
+        logState("license-debug-${event.what}")
+    }
 
     override fun onAudioLink(open: Boolean) {
         if (fakeExpert) return
@@ -1307,6 +1440,11 @@ class SessionViewModel(private val context: Context) :
         o.put("cloudLinked", cloud?.linked == true)
         o.put("cloudRoute", cloud?.route)
         o.put("cloudRelayOnly", cloud?.relayOnly == true)
+        o.put("license", s.license.wire)
+        o.put("licenseError", s.licenseError.wire)
+        o.put("licenseDaysLeft", s.licenseDaysLeft)
+        o.put("licenseDraft", s.licenseDraft)
+        o.put("licenseCode", licenseGrant?.let { LicenseRules.mask(it.code) })
         o.put("fakeExpert", fakeExpert)
         o.put("session", session)
         o.put("share", s.shareOn)
@@ -1364,6 +1502,7 @@ class SessionViewModel(private val context: Context) :
         private const val ADDRESS_CHECK_MS = 5_000L
         private const val PERMISSION_CHECK_MS = 1_500L
         private const val FPS_TICK_MS = 1_000L
+        private const val LICENSE_CHECK_MS = 30_000L
         private const val FIRST_FRAME_TIMEOUT_MS = 5_000L
         private const val PROBE_DELAY_MS = 3_000L
         private const val AUDIO_GRACE_MS = 3_000L

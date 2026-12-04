@@ -38,6 +38,9 @@ import java.util.Locale
  * - `fps` s=N                  emulator picture rate (S11 on the page below 8)
  * - `tone` s=ms                 the headset sends a 440 Hz test tone instead of its microphone (device voice path)
  * - `vst` a=W,H                restart the VST readback at W x H (device)   · `vstreset` forget the probed size
+ * - `license` s="on [ms]|off"   switch the activation gate on with a scripted license server ([ScriptedLicense],
+ *                              answering after ms) / back to the build's own · s="type <code>" · s=submit · s=reset (forget the code) ·
+ *                              s=expire · s="days <n>" (move the accepted code's end date)
  * - `ui` s=<control>           press a control by name: pen undo clear share end confirm_yes confirm_no grant
  *
  * Reading back
@@ -68,6 +71,19 @@ internal object DebugCommands {
             "pen" -> host.dispatch(SessionEvent.DebugPen(word == "on"))
             "share" -> host.dispatch(SessionEvent.DebugShare(word == "on"))
             "mute", "speak", "expertmic", "drop", "audio", "https", "never", "mic", "fps", "vstreset", "tone", "cloud" -> host.dispatch(SessionEvent.DebugVoice(cmd.lowercase(Locale.US), word))
+            // the code keeps its case: `s` is read raw here
+            "license" -> {
+                val raw = s?.trim() ?: ""
+                val arg = raw.substringAfter(' ', "").trim()
+                when (raw.substringBefore(' ').lowercase(Locale.US)) {
+                    "on" -> host.dispatch(SessionEvent.DebugLicense("backend", backend = ScriptedLicense(arg.toLongOrNull() ?: 1_200L)))
+                    "off" -> host.dispatch(SessionEvent.DebugLicense("backend"))
+                    "type" -> host.dispatch(SessionEvent.LicenseTyped(arg))
+                    "submit" -> host.dispatch(SessionEvent.LicenseSubmitted)
+                    "reset", "expire", "days" -> host.dispatch(SessionEvent.DebugLicense(raw.substringBefore(' ').lowercase(Locale.US), arg))
+                    else -> JieyanLog.i("CMD license: on|off|type <code>|submit|reset|expire|days <n>")
+                }
+            }
             "vst" -> host.dispatch(SessionEvent.DebugVst(numbers.getOrNull(0)?.toInt() ?: 512, numbers.getOrNull(1)?.toInt() ?: 512))
             "fade" -> host.dispatch(SessionEvent.DebugFade(word == "on"))
             "undo" -> host.dispatch(SessionEvent.UndoClicked)

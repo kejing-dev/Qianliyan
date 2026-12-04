@@ -109,10 +109,12 @@ Needs the PICO Spatial SDK 6.1.9 (`PICO_HOME`) and JDK 21. Package `io.embodit.j
 | 画面延迟常数（手机秒表实测）Video latency constant (stopwatch) | 待确认 |
 | 1 m 外实物对齐 Glass alignment with a real object at 1 m | 待确认 |
 | 摄像头 / 麦克风系统权限弹窗 System permission dialogs | 待确认 |
+| 激活码界面（头显端）Activation card on the headset | ✓ 模拟器、假服务器；真服务器未对接，默认构建不启用 |
 | 同一 Wi-Fi / 热点跨设备接入，Chrome 和 Edge Joining over Wi-Fi or hotspot | 待确认（公司 Wi-Fi 隔离，没测成） |
 
 ## 文档 Docs
 
+- [design/license.md](design/license.md): the activation card on the headset (states, rules, what is still missing: the license server's interface).
 - [design/cloud.md](design/cloud.md): the cloud link for experts on another network (signalling server, TURN, WebRTC on both ends, deployment, what is verified).
 - [design/v3-vst-voice.md](design/v3-vst-voice.md): what changed in v0.2.0 (real view, voice, https, new pairing card and call strip).
 - [design/design-doc.md](design/design-doc.md), [design/networking.md](design/networking.md), [design/preview.html](design/preview.html), [design/design-package.json](design/design-package.json): the accepted design package.

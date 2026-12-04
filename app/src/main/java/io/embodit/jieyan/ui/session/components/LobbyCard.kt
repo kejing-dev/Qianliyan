@@ -61,10 +61,16 @@ internal fun LobbyCard(state: SessionUiState?, onEvent: (SessionEvent) -> Unit) 
                     .padding(horizontal = 36.dp, vertical = 30.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            if (state.license.blocksPairing) {
+                // not activated yet: the same card asks for the code and shows nothing to connect to (design/license.md)
+                ActivationCard(state = state, onEvent = onEvent)
+                return@Column
+            }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 // waiting: a hollow dot in labelSecondary (design semantic "等待")
                 Box(modifier = Modifier.size(12.dp).border(2.dp, scheme.labelSecondary, CircleShape).probe("wait_dot"))
-                Text(text = stringResource(R.string.lobby_title), color = scheme.labelPrimary, style = JieyanType.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(text = stringResource(R.string.lobby_title), color = scheme.labelPrimary, style = JieyanType.title, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                LicenseBadge(state)
             }
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(text = stringResource(R.string.lobby_open_in_browser), color = scheme.labelSecondary, style = JieyanType.body, maxLines = 1)

@@ -498,6 +498,7 @@
         if (m.reason === 'pin') showGate('pinError', CLOUD ? '连接码不对，再看一眼头显上的数字' : 'PIN 不对，再看一眼头显上的数字');
         else if (m.reason === 'locked') showGate('pinError', CLOUD ? '试错次数太多，过几分钟再试' : '连错 5 次，60 秒后再试');
         else if (m.reason === 'busy') showGate('empty', '已有协助者连接');
+        else if (m.reason === 'license') showGate('empty', '头显端还没激活，激活后再连');
         else showGate('empty', '被拒绝：' + m.reason);
         if (!session) sessionStorage.removeItem('jieyan.session');
         break;
