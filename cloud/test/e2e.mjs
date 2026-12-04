@@ -5,6 +5,9 @@
 //   node test/e2e.mjs                         local: starts coturn + the server on this machine
 //   node test/e2e.mjs https://your.host       against a deployed server (needs DEV_PAGES=1 there, or HOST_URL)
 //   RELAY=0 node test/e2e.mjs                 let ICE pick (direct when possible)
+//   RELAY=tls node test/e2e.mjs https://host  only TURN over TLS on 443 (a network that lets nothing else out)
+//   Against a deployed server the stand-in page is served locally: LOCAL_DEV=http://localhost:8787 (npm run dev there
+//   with DEV_HOST_SERVER=https://host and DEV_HOST_KEY=…) — the deployed server itself never serves /dev/host.
 //   CODE=123456 node test/e2e.mjs [url]       a real headset (or emulator) already opened the room: only the expert
 //                                             page runs here; LOCAL=1 with it starts the local server + coturn and waits
 //                                             for the code on stdin
@@ -88,8 +91,9 @@ async function chrome(port) {
 
 try {
   const base = target || (process.env.BASE ? process.env.BASE : await startLocal());
-  const hostUrl = process.env.HOST_URL || `${base}/dev/host`;
-  const q = RELAY ? '?relay=1' : '';
+  const hostUrl = process.env.HOST_URL || `${process.env.LOCAL_DEV || base}/dev/host`;
+  const q = RELAY ? (process.env.RELAY === 'tls' ? '?relay=tls' : '?relay=1') : '';
+  report.relayMode = RELAY ? (process.env.RELAY === 'tls' ? 'turns: on 443 only' : 'any relay') : 'off';
   const none = { evaluate: async () => null, until: async () => 'skipped (real headset)' };
   const host = DEVICE ? none : await (await chrome(19333))(hostUrl + q);
   const code = DEVICE ? process.env.CODE : await host.until('window.host && window.host.state().code');

@@ -14,7 +14,7 @@
 <body>
 <h1>假头显 · stand-in for the headset</h1>
 <div class="sub">只用于在没有头显时测试云端链路：开房间、发一路合成画面和提示音、回应专家台的协议。不是产品的一部分。<br>
-  参数：<code>?relay=1</code> 只走中继 · <code>?mic=1</code> 用真麦克风 · <code>?key=…</code> 主机密钥</div>
+  参数：<code>?relay=1</code> 只走中继 · <code>?relay=tls</code> 只走 443 上的 TLS 中继 · <code>?mic=1</code> 用真麦克风 · <code>?key=…</code> 主机密钥</div>
 <div>连接码 <span id="code">······</span></div>
 <canvas id="cam" width="640" height="480"></canvas>
 <pre id="log"></pre>
@@ -22,7 +22,10 @@
 (function(){
   'use strict';
   const q = new URLSearchParams(location.search);
-  const relayOnly = q.get('relay') === '1';
+  const relayMode = q.get('relay');           // 1 = relay only · tls = relay only, over TLS on 443 only
+  const relayOnly = relayMode === '1' || relayMode === 'tls';
+  const dev = window.QLY_DEV || {};
+  const onlyTls = list => relayMode !== 'tls' ? list : list.map(s => ({...s, urls: [].concat(s.urls).filter(u => u.startsWith('turns:'))})).filter(s => s.urls.length);
   const W = 640, H = 480, FX = 407, FY = 407;
   const cam = document.getElementById('cam'), g = cam.getContext('2d');
   const logEl = document.getElementById('log');
@@ -70,14 +73,14 @@
     strokes: strokes.map(s => ({id:s.id, owner:s.owner, color:s.color, width:s.width, pts:s.pts})), workerMuted:false, expertMuted, workerMic:true});
 
   function openSignal(){
-    sig = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/signal');
-    sig.onopen = () => sigSend({t:'host', key: q.get('key') || undefined, resume});
+    sig = new WebSocket(dev.server ? dev.server.replace(/^http/, 'ws').replace(/\/$/, '') + '/signal' : (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/signal');
+    sig.onopen = () => sigSend({t:'host', key: dev.key || q.get('key') || undefined, resume});
     sig.onmessage = ev => onSignal(JSON.parse(ev.data));
     sig.onclose = () => { log('signal closed'); if (!ended) setTimeout(openSignal, 2000); };
   }
   function onSignal(m){
     switch (m.t) {
-      case 'room': code = m.code; resume = m.resume; ice = m.ice || []; document.getElementById('code').textContent = code; log('room', code, 'ice servers', ice.length); break;
+      case 'room': code = m.code; resume = m.resume; ice = onlyTls(m.ice || []); document.getElementById('code').textContent = code; log('room', code, 'ice servers', ice.length); break;
       case 'reject': log('rejected', m.reason); ended = true; break;
       case 'peer': log('peer', m.on ? 'here' : 'left'); break;
       case 'restart': offer(); break;
@@ -89,7 +92,7 @@
         if (!m.candidate) break;
         if (pc && pc.remoteDescription) pc.addIceCandidate(m.candidate).catch(() => {}); else early.push(m.candidate);
         break;
-      case 'ice': ice = m.ice || ice; break;
+      case 'ice': ice = m.ice ? onlyTls(m.ice) : ice; break;
     }
   }
   async function offer(){

@@ -208,8 +208,10 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (DEV_PAGES && url.pathname === '/dev/host') {
+    // DEV_HOST_SERVER / DEV_HOST_KEY: let the stand-in open its room on another (deployed) server
+    const dev = { server: env('DEV_HOST_SERVER', ''), key: env('DEV_HOST_KEY', '') };
     res.writeHead(200, { ...sec, 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' })
-      .end(fs.readFileSync(path.join(here, 'dev', 'fake-host.html')));
+      .end(fs.readFileSync(path.join(here, 'dev', 'fake-host.html'), 'utf8').replace('<head>', `<head><script>window.QLY_DEV=${JSON.stringify(dev)};</script>`));
     return;
   }
   res.writeHead(404, sec).end('not found');

@@ -17,8 +17,9 @@
 #   qly-ref     git branch or tag of the repository to run. Default: main
 #   qly-repo    repository URL. Default: https://github.com/kejing-dev/Qianliyan.git
 #   qly-host-keys  comma list of keys a headset must present to open a room (the app gets one at build time,
-#                  -Pqly.cloudKey). Default: none — then anyone who finds the server can open rooms and use the relay
-#                  within the quotas below, so set one for anything beyond a test.
+#                  -Pqly.cloudKey). Default: one key is generated here on first boot; read it on the VM with
+#                  `sudo grep HOST_KEYS /etc/qianliyan/cloud.env`. Set `open` to run without keys (tests only:
+#                  anyone who finds the server could then open rooms and use the relay within the quotas).
 # Secrets: the TURN secret is generated here on first boot and stays in /etc/qianliyan/cloud.env (root, 0600).
 set -euo pipefail
 exec > >(tee -a /var/log/qianliyan-startup.log) 2>&1
@@ -69,9 +70,13 @@ chown -R qianliyan:qianliyan /opt/qianliyan
 ENV=/etc/qianliyan/cloud.env
 if [ ! -f "$ENV" ]; then
   umask 077
-  echo "TURN_SECRET=$(openssl rand -hex 32)" > "$ENV"
+  { echo "TURN_SECRET=$(openssl rand -hex 32)"; echo "HOST_KEYS=$(openssl rand -hex 16)"; } > "$ENV"
 fi
 TURN_SECRET="$(grep '^TURN_SECRET=' "$ENV" | cut -d= -f2)"
+case "$HOST_KEYS" in
+  open) HOST_KEYS="" ;;
+  "") HOST_KEYS="$(grep '^HOST_KEYS=' "$ENV" | cut -d= -f2)" ;;
+esac
 umask 077
 cat > "$ENV" <<EOF
 TURN_SECRET=$TURN_SECRET
@@ -183,7 +188,7 @@ no-tlsv1_1
 no-cli
 no-multicast-peers
 stale-nonce=600
-total-quota=200
+total-quota=60
 user-quota=12
 # bytes per second for one relayed session (4 Mbit/s): a call needs under 3, a stolen credential cannot do much more
 max-bps=500000

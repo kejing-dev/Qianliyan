@@ -315,8 +315,11 @@
     let sig = null, pc = null, dc = null, ice = [], hostHere = false, reconnecting = false, lastAsk = -1e9, discTimer = null, bgTimer = null;
     let resume = sessionStorage.getItem('jieyan.resume') || null, micTrack = null, route = null, pumping = false, lastVideoT = -1;
     let early = [];   // ICE candidates that arrived before the offer was applied
-    // QA: ?relay=1 lets only TURN-relayed candidates through (proves the relay works without a second network)
-    const relayOnly = new URLSearchParams(location.search).get('relay') === '1';
+    // QA: ?relay=1 lets only TURN-relayed candidates through (proves the relay works without a second network);
+    // ?relay=tls also drops every relay address but TURN over TLS (what a network that only lets 443 out would use)
+    const relayMode = new URLSearchParams(location.search).get('relay');
+    const relayOnly = relayMode === '1' || relayMode === 'tls';
+    const onlyTls = list => relayMode !== 'tls' ? list : list.map(s => ({...s, urls: [].concat(s.urls).filter(u => u.startsWith('turns:'))})).filter(s => s.urls.length);
     const video = document.createElement('video');
     video.muted = true; video.playsInline = true; video.autoplay = true;
     video.style.cssText = 'position:fixed;width:2px;height:2px;opacity:0;pointer-events:none;left:0;bottom:0';
@@ -350,14 +353,14 @@
     function onSignal(m){
       switch (m.t) {
         case 'joined':
-          resume = m.resume; sessionStorage.setItem('jieyan.resume', resume); ice = m.ice || []; hostHere = !!m.host; lastAsk = -1e9;
+          resume = m.resume; sessionStorage.setItem('jieyan.resume', resume); ice = onlyTls(m.ice || []); hostHere = !!m.host; lastAsk = -1e9;
           if (!hostHere && !gate.classList.contains('hidden')) gateErr.textContent = '找到会话了，头显暂时离线，等它回来…';
           askOffer(); break;
         case 'peer':
           hostHere = !!m.on;
           if (m.gone) roomGone(); else if (m.on) { lastAsk = -1e9; askOffer(); }
           break;
-        case 'ice': ice = m.ice || ice; break;
+        case 'ice': ice = m.ice ? onlyTls(m.ice) : ice; break;
         case 'offer': onOffer(m); break;
         case 'candidate':
           if (!m.candidate) break;
