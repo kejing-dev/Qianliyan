@@ -107,6 +107,26 @@ internal fun LobbyCard(state: SessionUiState?, onEvent: (SessionEvent) -> Unit) 
             Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(scheme.fillTertiary))
             if (state.pinLocked) {
                 Text(text = stringResource(R.string.lobby_locked), color = scheme.error, style = JieyanType.body, maxLines = 1, modifier = Modifier.probe("hint"))
+            } else if (state.cloudHost != null) {
+                // a cloud server is configured: it is the answer to "连不上" — any network, a 6-digit code (design/cloud.md)
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.probe("cloud")) {
+                    Text(text = stringResource(R.string.lobby_cloud_title), color = scheme.labelSecondary, style = JieyanType.body, maxLines = 1)
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(text = state.cloudHost, color = scheme.labelPrimary, style = JieyanType.address, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).probe("cloud_host"))
+                        if (state.cloudCode != null) {
+                            Text(text = stringResource(R.string.lobby_cloud_code_label), color = scheme.labelSecondary, style = JieyanType.body, modifier = Modifier.padding(start = 12.dp, end = 12.dp))
+                            Text(text = state.cloudCode.chunked(3).joinToString(" "), color = scheme.labelPrimary, style = JieyanType.pin, maxLines = 1, modifier = Modifier.probe("cloud_code"))
+                        }
+                    }
+                    Text(
+                        text = stringResource(if (state.cloudCode != null) R.string.lobby_cloud_hint else if (state.cloudStatus == "down") R.string.lobby_cloud_down else R.string.lobby_cloud_connecting),
+                        color = if (state.cloudCode == null && state.cloudStatus == "down") scheme.alert else scheme.labelSecondary,
+                        style = JieyanType.label,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.probe("cloud_hint"),
+                    )
+                }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.probe("hint")) {
                     Text(text = stringResource(R.string.lobby_help_title), color = scheme.labelSecondary, style = JieyanType.body, maxLines = 1)

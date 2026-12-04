@@ -67,7 +67,7 @@ internal object DebugCommands {
             "pointer" -> host.dispatch(SessionEvent.DebugPointer(if (numbers.size >= 2) StrokePoint(numbers[0].coerceIn(0f, 1f), numbers[1].coerceIn(0f, 1f)) else null))
             "pen" -> host.dispatch(SessionEvent.DebugPen(word == "on"))
             "share" -> host.dispatch(SessionEvent.DebugShare(word == "on"))
-            "mute", "speak", "expertmic", "drop", "audio", "https", "never", "mic", "fps", "vstreset", "tone" -> host.dispatch(SessionEvent.DebugVoice(cmd.lowercase(Locale.US), word))
+            "mute", "speak", "expertmic", "drop", "audio", "https", "never", "mic", "fps", "vstreset", "tone", "cloud" -> host.dispatch(SessionEvent.DebugVoice(cmd.lowercase(Locale.US), word))
             "vst" -> host.dispatch(SessionEvent.DebugVst(numbers.getOrNull(0)?.toInt() ?: 512, numbers.getOrNull(1)?.toInt() ?: 512))
             "fade" -> host.dispatch(SessionEvent.DebugFade(word == "on"))
             "undo" -> host.dispatch(SessionEvent.UndoClicked)

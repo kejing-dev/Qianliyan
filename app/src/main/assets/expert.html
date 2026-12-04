@@ -451,7 +451,19 @@
         route = {local: l.candidateType, remote: r.candidateType, protocol: l.relayProtocol || l.protocol, relay: l.candidateType === 'relay' || r.candidateType === 'relay'};
       } catch(e) {}
     }
-    return { open, close, linked, setMic, relayOnly,
+    /** QA: what actually flows in (packets, codec, size), from the connection's statistics. */
+    async function stats(){
+      if (!pc) return null;
+      const out = {}, all = await pc.getStats();
+      all.forEach(r => {
+        if (r.type !== 'inbound-rtp') return;
+        const codec = r.codecId && all.get(r.codecId);
+        out[r.kind] = {packets: r.packetsReceived, bytes: r.bytesReceived, lost: r.packetsLost, codec: codec ? codec.mimeType : null,
+          ...(r.kind === 'video' ? {width: r.frameWidth, height: r.frameHeight, fps: r.framesPerSecond, decoded: r.framesDecoded} : {level: r.audioLevel})};
+      });
+      return out;
+    }
+    return { open, close, linked, setMic, relayOnly, stats,
       send: o => { if (linked()) dc.send(JSON.stringify(o)); },
       route: () => route, state: () => ({sig: sig ? sig.readyState : -1, pc: pc ? pc.connectionState : 'none', ice: pc ? pc.iceConnectionState + '/' + pc.iceGatheringState + '/' + pc.signalingState : 'none', dc: dc ? dc.readyState : 'none', hostHere, route, relayOnly}) };
   })();
@@ -970,7 +982,9 @@
     forceMic: s => { audio.micState = s; send({t:'mic', state: s}); },
     /** QA: E7 — suspend playback as after a refresh without a gesture. */
     suspendAudio: () => audio.suspend(),
-    halfDuplex: on => { audio.halfDuplex = !!on; }
+    halfDuplex: on => { audio.halfDuplex = !!on; },
+    /** QA, cloud link: inbound packets / codec / picture size. */
+    rtcStats: () => CLOUD ? rtc.stats() : Promise.resolve(null)
   };
 
   // ---------------- start ----------------

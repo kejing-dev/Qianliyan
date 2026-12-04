@@ -223,6 +223,24 @@ tools/dev.sh web              # adb forward headset :8765 -> host :18765; open h
 
 The emulator's PIN: `tools/dev.sh cmd dump` -> `DUMP {... "pin":"1234" ...}` (or read it off the screenshot).
 
+## Cloud link (2026-12-04, design/cloud.md) — experts on another network
+
+- `cloud/` is a small Node service (pairing by 6-digit code, WebRTC signalling, serves `expert.html` in cloud mode);
+  coturn does the relaying. `cloud/deploy/startup.sh` sets one Debian VM up. Not deployed yet at the time of writing.
+- Headset: `platform/net/CloudLink.kt` (libwebrtc via `io.getstream:stream-webrtc-android`, OkHttp for the socket).
+  It reports to the session through the same `AssistServer.Listener`; `SessionViewModel.tell()` sends protocol
+  messages on whichever link has the expert. With a cloud expert the voice is WebRTC's, `VoiceEngine` stays off.
+- The cloud URL is a build property, never in git: `-Pqly.cloudUrl=https://host` (empty = LAN only). Debug:
+  `cloud` s=`url http://10.0.2.2:8787` | `url default` | `relay on|off` | `off`.
+- `expert.html` is one file for both modes: `window.QLY_CLOUD` (injected by `cloud/server.js`) switches the
+  transport (`rtc`, `cloudAudio`); everything below `open()` / `send()` is shared. Do not fork the page.
+- Tests: `cd cloud && npm test` (signalling rules), `npm run e2e` (two headless Chromes, both forced onto the relay),
+  `CODE=<code> BASE=http://localhost:8787 node test/e2e.mjs` (the real app on the emulator as the host).
+- Learned the hard way: an ICE candidate can arrive before the answer — queue it until the remote description is
+  set (both ends do). OkHttp needs `onClosing` answered or a server-side close is only noticed by the ping timeout.
+  On macOS an idle headless Chrome naps (a connect takes 10 s): the e2e keeps each page awake with CDP calls and
+  runs one Chrome per page.
+
 ## Debug commands (debug build only)
 
 `adb -s emulator-5560 shell "am broadcast -a io.embodit.jieyan.DEBUG -p io.embodit.jieyan --es cmd NAME [--es s 'text'] [--es a 'numbers']"`

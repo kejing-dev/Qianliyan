@@ -58,8 +58,14 @@ data class SessionUiState(
     /** The first 3 s after the expert's arrival: `/audio` follows `/ws`, a missing voice link is not S6a yet. */
     val audioGrace: Boolean = false,
     val expertMic: ExpertMic = ExpertMic.UNKNOWN,
-    /** `usb` (adb forward, localhost) or `wifi`. */
+    /** `usb` (adb forward, localhost), `wifi`, or `cloud` (an expert on another network, design/cloud.md). */
     val link: String = "wifi",
+    /** Host of the cloud server (what the expert types in the browser); null = the cloud link is not configured. */
+    val cloudHost: String? = null,
+    /** The 6-digit code of the cloud room; null until the server gave one. */
+    val cloudCode: String? = null,
+    /** `off`, `connecting`, `ready` or `down`. */
+    val cloudStatus: String = "off",
 ) {
     val shareOn: Boolean
         get() = phase == Phase.LIVE

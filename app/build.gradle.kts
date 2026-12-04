@@ -17,6 +17,14 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters.add("arm64-v8a") }
+
+        // The cloud server for experts on another network (design/cloud.md). Empty = the cloud link is off and the
+        // app is LAN-only as before. Set them outside git: `-Pqly.cloudUrl=https://host` or ~/.gradle/gradle.properties
+        // (`qly.cloudUrl=…`, `qly.cloudKey=…`), or the environment (QLY_CLOUD_URL / QLY_CLOUD_KEY).
+        val cloudUrl = (project.findProperty("qly.cloudUrl") as String?) ?: System.getenv("QLY_CLOUD_URL") ?: ""
+        val cloudKey = (project.findProperty("qly.cloudKey") as String?) ?: System.getenv("QLY_CLOUD_KEY") ?: ""
+        buildConfigField("String", "CLOUD_URL", "\"$cloudUrl\"")
+        buildConfigField("String", "CLOUD_HOST_KEY", "\"$cloudKey\"")
     }
 
     buildTypes {
@@ -37,6 +45,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     packaging {
         resources {
@@ -79,6 +88,9 @@ dependencies {
     implementation(libs.ktor.server.websockets)
     // self-signed certificate for the LAN https listener (:8766, design v3 C10; pure-Kotlin DER, no BouncyCastle)
     implementation(libs.ktor.network.tls.certificates)
+    // the cloud link (design/cloud.md): libwebrtc (prebuilt, no Google services) + a WebSocket client for the signalling
+    implementation(libs.stream.webrtc.android)
+    implementation(libs.okhttp)
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.org.json)

@@ -54,6 +54,10 @@ adb forward tcp:8765 tcp:8765
 
 **C. 手机热点 Phone hotspot**：头显和电脑都连同一个手机热点，再按 A 的步骤走。Put the headset and the computer on the same phone hotspot, then follow A.
 
+**D. 不在同一个网络（公网，进行中）Different networks (cloud link, in progress)**：头显和电脑各自能上网就行。配对卡下半块会显示一个网址和 6 位连接码，电脑浏览器打开网址、输连接码。需要一台云端服务器（信令 + TURN 中继），代码和部署脚本在 [`cloud/`](cloud/)，方案和验证情况见 [design/cloud.md](design/cloud.md)。目前在模拟器上验证过，还没有公开的服务器地址，也没上过真机。The headset and the computer only need internet access; the pairing card shows an address and a 6-digit code. This needs a small cloud server (signalling + TURN relay): see `cloud/` and `design/cloud.md`. Verified on the emulator so far; no public server and no real-device run yet.
+
+![Pairing card with the cloud code](docs/screenshots/10-pairing-card-cloud.jpg)
+
 > **公司 Wi-Fi 常常连不上 / Corporate Wi-Fi often blocks this.** 很多公司网络把无线客户端互相隔离，或者头显和电脑分在不同网段（我们测试时头显在 `30.16.x.x`、电脑在 `10.73.x.x`，直连超时）。这不是应用的问题：换手机热点（C）或 USB（B）。公司浏览器策略如果拦掉「继续前往」，也用 B 或 C。Many company networks isolate wireless clients or put devices on different subnets, so the computer cannot reach the headset. Use a phone hotspot (C) or USB (B). If a managed browser hides "Proceed", use B or C too.
 
 戴耳机通话效果最好；头显这边开了系统回声消除和降噪。Headphones on the expert side work best; the headset uses the system echo canceller and noise suppressor.
@@ -109,6 +113,7 @@ Needs the PICO Spatial SDK 6.1.9 (`PICO_HOME`) and JDK 21. Package `io.embodit.j
 
 ## 文档 Docs
 
+- [design/cloud.md](design/cloud.md): the cloud link for experts on another network (signalling server, TURN, WebRTC on both ends, deployment, what is verified).
 - [design/v3-vst-voice.md](design/v3-vst-voice.md): what changed in v0.2.0 (real view, voice, https, new pairing card and call strip).
 - [design/design-doc.md](design/design-doc.md), [design/networking.md](design/networking.md), [design/preview.html](design/preview.html), [design/design-package.json](design/design-package.json): the accepted design package.
 - [AGENTS.md](AGENTS.md): guidance for coding agents (debug commands, QA screenshot lists, device facts learned the hard way).

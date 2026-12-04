@@ -2,6 +2,7 @@ package io.embodit.jieyan.ui.session
 
 import android.Manifest
 import android.content.Context
+import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -26,7 +27,9 @@ import io.embodit.jieyan.platform.camera.CameraSources
 import io.embodit.jieyan.platform.camera.SyntheticCameraSource
 import io.embodit.jieyan.platform.camera.VstReadbackCameraSource
 import io.embodit.jieyan.platform.camera.VstSize
+import io.embodit.jieyan.BuildConfig
 import io.embodit.jieyan.platform.net.AssistServer
+import io.embodit.jieyan.platform.net.CloudLink
 import io.embodit.jieyan.platform.net.NetworkAddress
 import io.embodit.jieyan.platform.net.TlsGateway
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,6 +52,10 @@ import java.util.concurrent.atomic.AtomicInteger
  * Voice (v3 C6 - C14): the engine runs from the expert's arrival to the end (not while reconnecting);
  * packets go out on `/audio` whenever that socket is open.
  *
+ * Two links reach an expert (never both at once): [AssistServer] on the LAN / USB, and [CloudLink] for an expert
+ * on another network (design/cloud.md; WebRTC, the room code is its PIN). Protocol messages go out through
+ * [tell]; with a cloud expert the voice is WebRTC's and [VoiceEngine] stays off.
+ *
  * Main thread only (the server, the camera and the voice engine post to it). Every timer and every
  * listener started in [start] is stopped in [stop] / [onCleared].
  */
@@ -56,7 +63,8 @@ class SessionViewModel(private val context: Context) :
     ViewModel(),
     AssistServer.Listener,
     CameraSource.Listener,
-    VoiceEngine.Listener {
+    VoiceEngine.Listener,
+    CloudLink.Events {
 
     private val _state = MutableStateFlow(SessionUiState())
     val state: StateFlow<SessionUiState> = _state
@@ -72,6 +80,12 @@ class SessionViewModel(private val context: Context) :
     private val tls = TlsGateway(context)
     private val voice = VoiceEngine(context, this)
     private var voiceOn = false
+
+    /** The link for experts on another network; null when no cloud server is configured. */
+    private var cloud: CloudLink? = null
+
+    /** The running call uses WebRTC's audio (a cloud expert), not [voice]. */
+    private var cloudVoice = false
     private var camera: CameraSource? = null
     private var cameraRunning = false
     private var started = false
@@ -147,6 +161,7 @@ class SessionViewModel(private val context: Context) :
             )
         }
         server.start()
+        startCloud()
         if (cam.name == "synthetic") startCamera("emulator")
         main.postDelayed(staleCheck, STALE_CHECK_MS)
         main.postDelayed(addressCheck, ADDRESS_CHECK_MS)
@@ -168,9 +183,11 @@ class SessionViewModel(private val context: Context) :
         streaming = false
         main.removeCallbacksAndMessages(null)
         CameraPermission.listener = null
-        server.send(Protocol.end("closed"))
+        tell(Protocol.end("closed"))
         server.dropExpert("closed")
         server.stop()
+        cloud?.stop()
+        cloud = null
         tls.stop()
         stopVoice(chime = false)
         stopCamera("stop")
@@ -259,7 +276,7 @@ class SessionViewModel(private val context: Context) :
         if (on == ui.penOn) return
         if (!on) endLiveStroke()
         update { copy(penOn = on) }
-        server.send(Protocol.pen(on))
+        tell(Protocol.pen(on))
         logState(if (on) "pen-on" else "pen-off")
     }
 
@@ -299,7 +316,7 @@ class SessionViewModel(private val context: Context) :
     private fun setFade(on: Boolean) {
         if (ui.fadeOn == on) return
         update { copy(fadeOn = on) }
-        server.send(Protocol.fade(on))
+        tell(Protocol.fade(on))
         scheduleFadeTick()
         logState(if (on) "fade-on" else "fade-off")
     }
@@ -307,6 +324,7 @@ class SessionViewModel(private val context: Context) :
     private fun setWorkerMuted(on: Boolean) {
         if (ui.workerMuted == on) return
         voice.muted = on
+        cloud?.micMuted = on
         update { copy(workerMuted = on) }
         sendState()
         logState(if (on) "mute-on" else "mute-off")
@@ -315,7 +333,7 @@ class SessionViewModel(private val context: Context) :
     private fun undo(owner: Owner) {
         val last = ui.strokes.lastOrNull { it.owner == owner } ?: return
         update { copy(strokes = strokes.filter { it.id != last.id }) }
-        server.send(Protocol.undo(last.id, owner))
+        tell(Protocol.undo(last.id, owner))
         JieyanLog.i("STROKE undo id=${last.id} owner=${owner.wire} left=${ui.strokes.size}")
     }
 
@@ -325,7 +343,7 @@ class SessionViewModel(private val context: Context) :
         lastClearedAtMs = SystemClock.elapsedRealtime()
         update { copy(strokes = emptyList()) }
         openStrokes.clear()
-        server.send(Protocol.clear(by))
+        tell(Protocol.clear(by))
         JieyanLog.i("STROKE clear by=${by.wire} n=${lastCleared.size}")
     }
 
@@ -334,7 +352,7 @@ class SessionViewModel(private val context: Context) :
         val restored = lastCleared
         lastCleared = emptyList()
         update { copy(strokes = restored + strokes) }
-        server.send(Protocol.unclear(restored))
+        tell(Protocol.unclear(restored))
         scheduleFadeTick()
         JieyanLog.i("STROKE unclear n=${restored.size}")
     }
@@ -357,8 +375,9 @@ class SessionViewModel(private val context: Context) :
         streaming = false
         main.removeCallbacks(reconnectTimeout)
         main.removeCallbacks(firstFrameTimeout)
-        server.send(Protocol.end(by))
+        tell(Protocol.end(by))
         server.dropExpert("ended by $by")
+        cloud?.dropExpert("ended by $by")
         stopVoice(chime = by != "debug")
         if (!ui.demoPicture) stopCamera("ended")
         session = null
@@ -383,6 +402,7 @@ class SessionViewModel(private val context: Context) :
             )
         }
         voice.muted = false
+        cloud?.micMuted = false
         stickyData = null
         stickyError = null
         logState("ended by=$by")
@@ -435,7 +455,7 @@ class SessionViewModel(private val context: Context) :
     private fun resumeAfterReconnect() {
         main.removeCallbacks(reconnectTimeout)
         val back = ui.phaseBefore
-        update { copy(phase = back, expertConnected = true, audioLinked = fakeExpert || server.audioConnected, audioGrace = !(fakeExpert || server.audioConnected)) }
+        update { copy(phase = back, expertConnected = true, audioLinked = fakeExpert || voiceLinkUp, audioGrace = !(fakeExpert || voiceLinkUp)) }
         main.removeCallbacks(audioGraceEnd)
         main.postDelayed(audioGraceEnd, AUDIO_GRACE_MS)
         streaming = back == Phase.LIVE
@@ -460,7 +480,9 @@ class SessionViewModel(private val context: Context) :
         }
         if (ui.pinLocked) return AssistServer.HelloResult.Reject("locked")
         if (ui.phase != Phase.LOBBY && !ui.lobbyShown) return AssistServer.HelloResult.Reject("busy")
-        if (pin != ui.pin) {
+        // the cloud room's code is that link's PIN (the server already matched it; this is the second check)
+        val expected = if (link == "cloud") ui.cloudCode else ui.pin
+        if (expected == null || pin != expected) {
             wrongPins++
             JieyanLog.i("WS pin wrong tries=$wrongPins")
             if (wrongPins >= PIN_TRIES) {
@@ -506,6 +528,7 @@ class SessionViewModel(private val context: Context) :
         main.removeCallbacks(audioGraceEnd)
         main.postDelayed(audioGraceEnd, AUDIO_GRACE_MS)
         voice.muted = false
+        cloud?.micMuted = false
         streaming = true
         lastFrameMs = SystemClock.elapsedRealtime()
         startVoice()
@@ -543,7 +566,7 @@ class SessionViewModel(private val context: Context) :
             "pointer" -> setPointer(StrokePoint(message.optDouble("x", 0.5).toFloat().coerceIn(0f, 1f), message.optDouble("y", 0.5).toFloat().coerceIn(0f, 1f)))
             "fade" -> setFade(message.optBoolean("on", false))
             "end" -> endSession("expert")
-            "ping" -> server.send(Protocol.pong(message.optLong("ts", 0L), SystemClock.elapsedRealtime()))
+            "ping" -> tell(Protocol.pong(message.optLong("ts", 0L), SystemClock.elapsedRealtime()))
             "mute" -> {
                 val on = message.optBoolean("on", false)
                 if (ui.expertMuted != on) {
@@ -569,8 +592,52 @@ class SessionViewModel(private val context: Context) :
     }
 
     private fun sendState() {
-        server.send(stateJson())
+        tell(stateJson())
     }
+
+    /** A protocol message for the expert, on whichever link has one (the other is a no-op). */
+    private fun tell(message: JSONObject) {
+        server.send(message)
+        cloud?.send(message)
+    }
+
+    private val voiceLinkUp: Boolean
+        get() = server.audioConnected || cloud?.linked == true
+
+    // =========================================================================================
+    // cloud link (design/cloud.md)
+    // =========================================================================================
+
+    /** The cloud server of this build, or the one a debug command set (`cloud url …`); null = LAN only. */
+    private fun cloudUrl(): String? {
+        val override = context.getSharedPreferences("cloud", Context.MODE_PRIVATE).getString("url", null)
+        return (override ?: BuildConfig.CLOUD_URL).trim().takeIf { it.startsWith("http://") || it.startsWith("https://") }
+    }
+
+    private fun startCloud() {
+        cloud?.stop()
+        val url = cloudUrl()
+        if (url == null) {
+            cloud = null
+            update { copy(cloudHost = null, cloudCode = null, cloudStatus = "off") }
+            return
+        }
+        val link = CloudLink(context, url, BuildConfig.CLOUD_HOST_KEY, this, this)
+        cloud = link
+        update { copy(cloudHost = link.host, cloudCode = null, cloudStatus = "connecting") }
+        link.start()
+        JieyanLog.i("CLOUD start host=${link.host}")
+    }
+
+    override fun onCloud(status: CloudLink.Status, code: String?) {
+        val name = status.name.lowercase(Locale.US)
+        if (ui.cloudStatus == name && ui.cloudCode == code) return
+        update { copy(cloudStatus = name, cloudCode = code) }
+        logState("cloud-$name")
+    }
+
+    /** Worker thread; the same path as the voice engine's levels. */
+    override fun onCloudLevels(self: Float, remote: Float) = onLevels(self, remote)
 
     override fun onAudioLink(open: Boolean) {
         if (fakeExpert) return
@@ -673,6 +740,11 @@ class SessionViewModel(private val context: Context) :
         server.sendFrame(tsMs, jpeg)
     }
 
+    /** Camera thread: the cloud link encodes the picture itself (video track), from the frame before the JPEG. */
+    override fun onRawFrame(bitmap: Bitmap, tsMs: Long) {
+        if (streaming) cloud?.sendFrame(bitmap, tsMs)
+    }
+
     /** T15: S10 -> S3 (only while the picture was starting). */
     private fun onFirstFrame() {
         if (ui.data != DataState.STARTING || stickyData != null) return
@@ -695,7 +767,7 @@ class SessionViewModel(private val context: Context) :
             if (intrinsics == ui.intrinsics) return@post
             update { copy(intrinsics = intrinsics) }
             VstSize.store(context, intrinsics, final = VstSize.probed(context))
-            server.send(Protocol.video(intrinsics, 0f, (camera as? VstReadbackCameraSource)?.quality ?: 70))
+            tell(Protocol.video(intrinsics, 0f, (camera as? VstReadbackCameraSource)?.quality ?: 70))
             JieyanLog.i(String.format(Locale.US, "CAM intrinsics %dx%d fx=%.1f fy=%.1f glass=%.3fx%.3f", intrinsics.width, intrinsics.height, intrinsics.fx, intrinsics.fy, intrinsics.glassWidthM, intrinsics.glassHeightM))
         }
     }
@@ -718,7 +790,7 @@ class SessionViewModel(private val context: Context) :
                 val cam = camera
                 if (cameraRunning && ui.phase == Phase.LIVE && ui.data != DataState.STARTING && ui.data != DataState.ERROR) {
                     val q = (cam as? VstReadbackCameraSource)?.quality ?: SyntheticCameraSource.QUALITY
-                    server.send(Protocol.video(ui.intrinsics, n.toFloat(), q))
+                    tell(Protocol.video(ui.intrinsics, n.toFloat(), q))
                     if (cam is VstReadbackCameraSource && n > 0) {
                         lowFpsSeconds = if (n < DEGRADE_FPS) lowFpsSeconds + 1 else 0
                         if (lowFpsSeconds >= DEGRADE_AFTER_S) cam.degrade()
@@ -824,6 +896,14 @@ class SessionViewModel(private val context: Context) :
     private fun startVoice() {
         if (voiceOn) return
         voiceOn = true
+        if (link == "cloud" && !fakeExpert) {
+            // a cloud expert: WebRTC captures, cancels echo and plays; this only sets the call audio mode
+            cloudVoice = true
+            cloud?.micMuted = ui.workerMuted
+            cloud?.setCall(true)
+            JieyanLog.i("VOICE on via=webrtc")
+            return
+        }
         runCatching { voice.start() }
             .onSuccess { rep -> JieyanLog.i("VOICE on aec=${rep.aec} ns=${rep.ns} device=${rep.device} mic=${rep.mic}") }
             .onFailure {
@@ -836,6 +916,12 @@ class SessionViewModel(private val context: Context) :
     private fun stopVoice(chime: Boolean) {
         if (!voiceOn) return
         voiceOn = false
+        if (cloudVoice) {
+            cloudVoice = false
+            cloud?.setCall(false)
+            _levels.value = Levels()
+            return
+        }
         if (chime) {
             voice.chime(rising = false)
             // let the 0.3 s tone play out before the track goes
@@ -881,7 +967,7 @@ class SessionViewModel(private val context: Context) :
     private val levelTicker =
         object : Runnable {
             override fun run() {
-                if (!voiceOn || voice.report?.mic != true) onLevels(0f, 0f)
+                if (!voiceOn || (!cloudVoice && voice.report?.mic != true)) onLevels(0f, 0f)
                 if (SystemClock.elapsedRealtime() < fakeSpeakUntilMs + SPEAK_HOLD_MS + 100) main.postDelayed(this, 50L)
             }
         }
@@ -898,7 +984,7 @@ class SessionViewModel(private val context: Context) :
         liveSentPoints = 1
         val stroke = Stroke(id = id, owner = Owner.WORKER, color = WORKER_COLOR, width = WORKER_WIDTH, points = listOf(at))
         update { copy(liveStroke = stroke) }
-        server.send(Protocol.strokeBegin(stroke))
+        tell(Protocol.strokeBegin(stroke))
         main.postDelayed(liveFlush, LIVE_FLUSH_MS)
     }
 
@@ -913,7 +999,7 @@ class SessionViewModel(private val context: Context) :
             override fun run() {
                 val live = ui.liveStroke ?: return
                 if (live.points.size > liveSentPoints) {
-                    server.send(Protocol.strokePoint(live.id, live.points.subList(liveSentPoints, live.points.size)))
+                    tell(Protocol.strokePoint(live.id, live.points.subList(liveSentPoints, live.points.size)))
                     liveSentPoints = live.points.size
                 }
                 main.postDelayed(this, LIVE_FLUSH_MS)
@@ -924,11 +1010,11 @@ class SessionViewModel(private val context: Context) :
         main.removeCallbacks(liveFlush)
         val live = ui.liveStroke ?: return
         if (live.points.size > liveSentPoints) {
-            server.send(Protocol.strokePoint(live.id, live.points.subList(liveSentPoints, live.points.size)))
+            tell(Protocol.strokePoint(live.id, live.points.subList(liveSentPoints, live.points.size)))
         }
         val done = live.copy(endedAtMs = SystemClock.elapsedRealtime())
         update { copy(liveStroke = null, strokes = strokes + done) }
-        server.send(Protocol.strokeEnd(live.id))
+        tell(Protocol.strokeEnd(live.id))
         liveStrokeId = null
         scheduleFadeTick()
         JieyanLog.i("STROKE worker id=${live.id} pts=${live.points.size}")
@@ -976,8 +1062,8 @@ class SessionViewModel(private val context: Context) :
             )
         update { copy(strokes = strokes + stroke) }
         if (event.owner == Owner.WORKER) {
-            server.send(Protocol.strokeBegin(stroke))
-            server.send(Protocol.strokeEnd(stroke.id))
+            tell(Protocol.strokeBegin(stroke))
+            tell(Protocol.strokeEnd(stroke.id))
         }
         scheduleFadeTick()
         JieyanLog.i("STROKE debug id=${stroke.id} owner=${stroke.owner.wire} pts=${stroke.points.size}")
@@ -1034,6 +1120,24 @@ class SessionViewModel(private val context: Context) :
             }
             "fps" -> (camera as? SyntheticCameraSource)?.fps = arg.toIntOrNull() ?: SyntheticCameraSource.FPS
             "vstreset" -> VstSize.reset(context)
+            "cloud" -> {
+                // `cloud url http://10.0.2.2:8787` (remembered) · `cloud url default` · `cloud relay on|off` · `cloud off`
+                val words = arg.split(' ')
+                val prefs = context.getSharedPreferences("cloud", Context.MODE_PRIVATE)
+                when (words.getOrNull(0)) {
+                    "url" -> {
+                        val u = words.getOrNull(1)
+                        if (u == null || u == "default") prefs.edit().remove("url").apply() else prefs.edit().putString("url", u).apply()
+                        startCloud()
+                    }
+                    "relay" -> cloud?.relayOnly = words.getOrNull(1) != "off"
+                    "off" -> {
+                        cloud?.stop()
+                        cloud = null
+                        update { copy(cloudHost = null, cloudCode = null, cloudStatus = "off") }
+                    }
+                }
+            }
             "tone" -> voice.toneUntilMs = SystemClock.elapsedRealtime() + (arg.toLongOrNull() ?: 3_000L)
         }
         logState("debug-$what $arg")
@@ -1158,7 +1262,7 @@ class SessionViewModel(private val context: Context) :
         (camera as? SyntheticCameraSource)?.fps = SyntheticCameraSource.FPS
         fakeSpeakUntilMs = 0L
         setWorkerMuted(false)
-        update { copy(confirmingEnd = false, expertMuted = false, expertMic = ExpertMic.UNKNOWN, audioLinked = fakeExpert || server.audioConnected) }
+        update { copy(confirmingEnd = false, expertMuted = false, expertMic = ExpertMic.UNKNOWN, audioLinked = fakeExpert || voiceLinkUp) }
         if ((ui.data == DataState.ERROR || ui.data == DataState.STARTING) && !ui.demoPicture) videoForLive("debug-base") else setData(DataState.NORMAL)
         sendState()
     }
@@ -1197,6 +1301,12 @@ class SessionViewModel(private val context: Context) :
         o.put("audioSocket", server.audioConnected)
         o.put("audioLinked", s.audioLinked)
         o.put("link", s.link)
+        o.put("cloudHost", s.cloudHost)
+        o.put("cloudStatus", s.cloudStatus)
+        o.put("cloudCode", s.cloudCode)
+        o.put("cloudLinked", cloud?.linked == true)
+        o.put("cloudRoute", cloud?.route)
+        o.put("cloudRelayOnly", cloud?.relayOnly == true)
         o.put("fakeExpert", fakeExpert)
         o.put("session", session)
         o.put("share", s.shareOn)
