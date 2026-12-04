@@ -226,7 +226,9 @@ The emulator's PIN: `tools/dev.sh cmd dump` -> `DUMP {... "pin":"1234" ...}` (or
 ## Cloud link (2026-12-04, design/cloud.md) — experts on another network
 
 - `cloud/` is a small Node service (pairing by 6-digit code, WebRTC signalling, serves `expert.html` in cloud mode);
-  coturn does the relaying. `cloud/deploy/startup.sh` sets one Debian VM up. Not deployed yet at the time of writing.
+  coturn does the relaying. `cloud/deploy/startup.sh` sets one Debian VM up. Deployed 2026-12-04 at
+  `https://136-87-9-88.sslip.io` (details and how to update it: design/cloud.md, "当前部署"). The host key lives on
+  the VM and in the developer's `~/.gradle/gradle.properties` (`qly.cloudUrl`, `qly.cloudKey`), never in git.
 - Headset: `platform/net/CloudLink.kt` (libwebrtc via `io.getstream:stream-webrtc-android`, OkHttp for the socket).
   It reports to the session through the same `AssistServer.Listener`; `SessionViewModel.tell()` sends protocol
   messages on whichever link has the expert. With a cloud expert the voice is WebRTC's, `VoiceEngine` stays off.
@@ -235,7 +237,10 @@ The emulator's PIN: `tools/dev.sh cmd dump` -> `DUMP {... "pin":"1234" ...}` (or
 - `expert.html` is one file for both modes: `window.QLY_CLOUD` (injected by `cloud/server.js`) switches the
   transport (`rtc`, `cloudAudio`); everything below `open()` / `send()` is shared. Do not fork the page.
 - Tests: `cd cloud && npm test` (signalling rules), `npm run e2e` (two headless Chromes, both forced onto the relay),
-  `CODE=<code> BASE=http://localhost:8787 node test/e2e.mjs` (the real app on the emulator as the host).
+  `CODE=<code> BASE=http://localhost:8787 node test/e2e.mjs` (the real app on the emulator as the host). Against the
+  deployed server: `LOCAL_DEV=http://localhost:8787 node test/e2e.mjs https://<host>` with `npm run dev` started as
+  `DEV_HOST_SERVER=https://<host> DEV_HOST_KEY=<key> npm run dev` (the stand-in page is only ever served locally);
+  `RELAY=tls` leaves only TURN over TLS on 443.
 - Learned the hard way: an ICE candidate can arrive before the answer — queue it until the remote description is
   set (both ends do). OkHttp needs `onClosing` answered or a server-side close is only noticed by the ping timeout.
   On macOS an idle headless Chrome naps (a connect takes 10 s): the e2e keeps each page awake with CDP calls and

@@ -54,7 +54,7 @@ adb forward tcp:8765 tcp:8765
 
 **C. 手机热点 Phone hotspot**：头显和电脑都连同一个手机热点，再按 A 的步骤走。Put the headset and the computer on the same phone hotspot, then follow A.
 
-**D. 不在同一个网络（公网，进行中）Different networks (cloud link, in progress)**：头显和电脑各自能上网就行。配对卡下半块会显示一个网址和 6 位连接码，电脑浏览器打开网址、输连接码。需要一台云端服务器（信令 + TURN 中继），代码和部署脚本在 [`cloud/`](cloud/)，方案和验证情况见 [design/cloud.md](design/cloud.md)。目前在模拟器上验证过，还没有公开的服务器地址，也没上过真机。The headset and the computer only need internet access; the pairing card shows an address and a 6-digit code. This needs a small cloud server (signalling + TURN relay): see `cloud/` and `design/cloud.md`. Verified on the emulator so far; no public server and no real-device run yet.
+**D. 不在同一个网络 Different networks (cloud link)**：头显和电脑各自能上网就行。配对卡下半块会显示一个网址和 6 位连接码，电脑浏览器打开网址、输连接码。现在的服务器是 `https://136-87-9-88.sslip.io`（信令 + TURN 中继，自建在 GCP 上）；App 要用 `-Pqly.cloudUrl=… -Pqly.cloudKey=…` 构建才会连它，默认构建仍然只走局域网。代码和部署脚本在 [`cloud/`](cloud/)，方案、部署和验证情况见 [design/cloud.md](design/cloud.md)。已在公网上用模拟器验证过（含只走中继、只走 443），**还没上过头显真机**。The headset and the computer only need internet access; the pairing card shows an address and a 6-digit code. The current server is `https://136-87-9-88.sslip.io` (signalling + TURN relay, self-hosted on GCP); the app talks to it only when built with `-Pqly.cloudUrl=… -Pqly.cloudKey=…`. See `cloud/` and `design/cloud.md`. Verified over the public internet with the emulator (relay-only and 443-only included); **not yet on a real headset**.
 
 ![Pairing card with the cloud code](docs/screenshots/10-pairing-card-cloud.jpg)
 
