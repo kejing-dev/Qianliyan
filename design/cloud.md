@@ -109,7 +109,7 @@ gcloud compute instances create qianliyan-cloud --zone us-west1-a --machine-type
 | GCP 项目／虚拟机 | `mythical-device-509405-f2` · `qianliyan-cloud` · `us-west1-c` · e2-small · Debian 13 · 10 GB 平衡盘 · 不做快照、不装 Ops Agent |
 | 固定 IP | `qianliyan-ip` = `136.87.9.88`（Premium 网络层） |
 | 防火墙 | `qianliyan-in`：入站 `tcp:80,443,3478`、`udp:3478,49160-49400`，只作用于标签 `qianliyan` |
-| 运行的代码 | 元数据 `qly-ref=cloud-webrtc`（每次开机拉这个分支的最新提交；PR 合并后把它改成 `main` 再重启） |
+| 运行的代码 | 元数据 `qly-ref=main`（每次开机拉 `main` 的最新提交；2026-12-05 合并进 `main` 后从 `cloud-webrtc` 改过来，开机脚本的下载地址也一并改成 `main`） |
 | 月费 | 控制台建机时的估价 13.23 美元（机器 12.23 + 盘 1.00），加固定 IP 约 3.65，合计约 17 美元；中继流量另计 |
 
 构建连这台服务器的 App：`./gradlew assembleDebug -Pqly.cloudUrl=https://136-87-9-88.sslip.io -Pqly.cloudKey=<开房间密钥>`。
