@@ -54,6 +54,10 @@ adb forward tcp:8765 tcp:8765
 
 **C. 手机热点 Phone hotspot**：头显和电脑都连同一个手机热点，再按 A 的步骤走。Put the headset and the computer on the same phone hotspot, then follow A.
 
+**D. 不在同一个网络 Different networks (cloud link)**：头显和电脑各自能上网就行。配对卡下半块会显示一个网址和 6 位连接码，电脑浏览器打开网址、输连接码。现在的服务器是 `https://136-87-9-88.sslip.io`（信令 + TURN 中继，自建在 GCP 上）；App 要用 `-Pqly.cloudUrl=… -Pqly.cloudKey=…` 构建才会连它，默认构建仍然只走局域网。代码和部署脚本在 [`cloud/`](cloud/)，方案、部署和验证情况见 [design/cloud.md](design/cloud.md)。已在公网上用模拟器验证过（含只走中继、只走 443），**还没上过头显真机**。The headset and the computer only need internet access; the pairing card shows an address and a 6-digit code. The current server is `https://136-87-9-88.sslip.io` (signalling + TURN relay, self-hosted on GCP); the app talks to it only when built with `-Pqly.cloudUrl=… -Pqly.cloudKey=…`. See `cloud/` and `design/cloud.md`. Verified over the public internet with the emulator (relay-only and 443-only included); **not yet on a real headset**.
+
+![Pairing card with the cloud code](docs/screenshots/10-pairing-card-cloud.jpg)
+
 > **公司 Wi-Fi 常常连不上 / Corporate Wi-Fi often blocks this.** 很多公司网络把无线客户端互相隔离，或者头显和电脑分在不同网段（我们测试时头显在 `30.16.x.x`、电脑在 `10.73.x.x`，直连超时）。这不是应用的问题：换手机热点（C）或 USB（B）。公司浏览器策略如果拦掉「继续前往」，也用 B 或 C。Many company networks isolate wireless clients or put devices on different subnets, so the computer cannot reach the headset. Use a phone hotspot (C) or USB (B). If a managed browser hides "Proceed", use B or C too.
 
 戴耳机通话效果最好；头显这边开了系统回声消除和降噪。Headphones on the expert side work best; the headset uses the system echo canceller and noise suppressor.
@@ -105,10 +109,13 @@ Needs the PICO Spatial SDK 6.1.9 (`PICO_HOME`) and JDK 21. Package `io.embodit.j
 | 画面延迟常数（手机秒表实测）Video latency constant (stopwatch) | 待确认 |
 | 1 m 外实物对齐 Glass alignment with a real object at 1 m | 待确认 |
 | 摄像头 / 麦克风系统权限弹窗 System permission dialogs | 待确认 |
+| 激活码界面（头显端）Activation card on the headset | ✓ 模拟器、假服务器；真服务器未对接，默认构建不启用 |
 | 同一 Wi-Fi / 热点跨设备接入，Chrome 和 Edge Joining over Wi-Fi or hotspot | 待确认（公司 Wi-Fi 隔离，没测成） |
 
 ## 文档 Docs
 
+- [design/license.md](design/license.md): the activation card on the headset (states, rules, what is still missing: the license server's interface).
+- [design/cloud.md](design/cloud.md): the cloud link for experts on another network (signalling server, TURN, WebRTC on both ends, deployment, what is verified).
 - [design/v3-vst-voice.md](design/v3-vst-voice.md): what changed in v0.2.0 (real view, voice, https, new pairing card and call strip).
 - [design/design-doc.md](design/design-doc.md), [design/networking.md](design/networking.md), [design/preview.html](design/preview.html), [design/design-package.json](design/design-package.json): the accepted design package.
 - [AGENTS.md](AGENTS.md): guidance for coding agents (debug commands, QA screenshot lists, device facts learned the hard way).

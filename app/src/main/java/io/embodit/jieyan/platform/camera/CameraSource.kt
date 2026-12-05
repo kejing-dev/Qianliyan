@@ -1,6 +1,7 @@
 package io.embodit.jieyan.platform.camera
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.os.Build
 import io.embodit.jieyan.domain.CameraIntrinsics
 import io.embodit.jieyan.platform.CameraPermission
@@ -20,6 +21,12 @@ interface CameraSource {
     interface Listener {
         /** A new JPEG of the camera image; [tsMs] is `SystemClock.elapsedRealtime()` of the capture. Worker thread. */
         fun onFrame(jpeg: ByteArray, tsMs: Long)
+
+        /**
+         * The same picture before the JPEG encode (`ARGB_8888`), for the cloud link's video encoder. The bitmap is the
+         * source's own and is reused for the next frame: read it before returning. Worker thread.
+         */
+        fun onRawFrame(bitmap: Bitmap, tsMs: Long) {}
 
         /** A (new) readback graph is built; the 5 s first-frame limit counts from here (v3 §1.3: per build). Worker thread. */
         fun onGraphBuilt() {}

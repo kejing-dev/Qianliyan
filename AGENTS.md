@@ -223,6 +223,45 @@ tools/dev.sh web              # adb forward headset :8765 -> host :18765; open h
 
 The emulator's PIN: `tools/dev.sh cmd dump` -> `DUMP {... "pin":"1234" ...}` (or read it off the screenshot).
 
+## Cloud link (2026-12-04, design/cloud.md) — experts on another network
+
+- `cloud/` is a small Node service (pairing by 6-digit code, WebRTC signalling, serves `expert.html` in cloud mode);
+  coturn does the relaying. `cloud/deploy/startup.sh` sets one Debian VM up. Deployed 2026-12-04 at
+  `https://136-87-9-88.sslip.io` (details and how to update it: design/cloud.md, "当前部署"). The host key lives on
+  the VM and in the developer's `~/.gradle/gradle.properties` (`qly.cloudUrl`, `qly.cloudKey`), never in git.
+- Headset: `platform/net/CloudLink.kt` (libwebrtc via `io.getstream:stream-webrtc-android`, OkHttp for the socket).
+  It reports to the session through the same `AssistServer.Listener`; `SessionViewModel.tell()` sends protocol
+  messages on whichever link has the expert. With a cloud expert the voice is WebRTC's, `VoiceEngine` stays off.
+- The cloud URL is a build property, never in git: `-Pqly.cloudUrl=https://host` (empty = LAN only). Debug:
+  `cloud` s=`url http://10.0.2.2:8787` | `url default` | `relay on|off` | `off`.
+- `expert.html` is one file for both modes: `window.QLY_CLOUD` (injected by `cloud/server.js`) switches the
+  transport (`rtc`, `cloudAudio`); everything below `open()` / `send()` is shared. Do not fork the page.
+- Tests: `cd cloud && npm test` (signalling rules), `npm run e2e` (two headless Chromes, both forced onto the relay),
+  `CODE=<code> BASE=http://localhost:8787 node test/e2e.mjs` (the real app on the emulator as the host). Against the
+  deployed server: `LOCAL_DEV=http://localhost:8787 node test/e2e.mjs https://<host>` with `npm run dev` started as
+  `DEV_HOST_SERVER=https://<host> DEV_HOST_KEY=<key> npm run dev` (the stand-in page is only ever served locally);
+  `RELAY=tls` leaves only TURN over TLS on 443.
+- Learned the hard way: an ICE candidate can arrive before the answer — queue it until the remote description is
+  set (both ends do). OkHttp needs `onClosing` answered or a server-side close is only noticed by the ping timeout.
+  On macOS an idle headless Chrome naps (a connect takes 10 s): the e2e keeps each page awake with CDP calls and
+  runs one Chrome per page.
+
+## Activation (2026-12-04, design/license.md) — the headset asks for a code
+
+- State: UI and state machine done and emulator-verified; **no client for the license server yet** (its interface is
+  behind a login and has not been read). `LicenseBackends.forBuild()` returns null, so every build runs without the
+  gate. Do not write a client from a guess: read the real interface first (design/license.md §4).
+- With a backend: lobby shows `ActivationCard` (A1 needed · A2 checking · A3 refused · A4 expired) in the lobby
+  panel instead of the pairing card; `onHello` rejects with `license`; `startCloud()` opens no room. After a grant
+  the pairing card carries `LicenseBadge`. Expiry is only applied in the lobby (`licenseCheck`, 30 s).
+- Files: `domain/License.kt` (rules, `LicenseBackend`), `platform/license/` (store, backend factory, device id),
+  `ui/session/components/ActivationCard.kt`, the "activation" section of `SessionViewModel`.
+- Debug: `license` s=`on [ms]` (gate on with `ScriptedLicense`; codes starting OK / OK7 / USED / OLD / NET / ERR
+  script the answer) · `off` · `type <code>` · `submit` · `reset` · `expire` · `days <n>`; `ui` s=activate.
+  `dump` has `license`, `licenseError`, `licenseDaysLeft`, `licenseDraft`, `licenseCode` (masked).
+- Tests: `sh ./gradlew testDebugUnitTest` (`LicenseRulesTest`). Not verified: the system keyboard on the field in a
+  headset (the emulator cannot click a spatial panel; text was injected with `license type`).
+
 ## Debug commands (debug build only)
 
 `adb -s emulator-5560 shell "am broadcast -a io.embodit.jieyan.DEBUG -p io.embodit.jieyan --es cmd NAME [--es s 'text'] [--es a 'numbers']"`
@@ -239,7 +278,8 @@ or `tools/dev.sh cmd NAME [text] [numbers]`. One `Jieyan` log line answers each.
 | `data` | s=normal\|stale\|error | picture state, sticky until `data normal` |
 | `reconnect` | s=on\|off\|timeout | socket dropped / back / 30 s passed |
 | `perm` | s=denied\|granted | camera permission result |
-| `ui` | s=pen\|undo\|clear\|share\|end\|confirm_yes\|confirm_no\|grant | press a control by name |
+| `license` | s=on [ms]\|off\|type <code>\|submit\|reset\|expire\|days <n> | activation gate with a scripted server (see Activation) |
+| `ui` | s=pen\|undo\|clear\|share\|end\|confirm_yes\|confirm_no\|grant\|activate | press a control by name |
 | `dump` | | `DUMP {json}` (also files/dump.json) |
 | `pose` / `panels` / `bounds` / `park` | | head pose / panel pool / control bounds / re-park the lazy-follow panels |
 

@@ -20,7 +20,29 @@
     <string name="lobby_help_usb">② 电脑就在旁边：USB 线连上，电脑运行</string>
     <string name="lobby_help_usb_cmd">adb forward tcp:8765 tcp:8765</string>
     <string name="lobby_help_usb_then">再打开 localhost:8765</string>
+    <string name="lobby_cloud_title">不在同一个网络？电脑浏览器打开</string>
+    <string name="lobby_cloud_code_label">连接码</string>
+    <string name="lobby_cloud_hint">两边能上网就行，不用同一个 Wi-Fi</string>
+    <string name="lobby_cloud_connecting">正在连接服务器…</string>
+    <string name="lobby_cloud_down">连不上服务器 · 检查头显能不能上网</string>
     <string name="lobby_locked">连错 5 次 · 60 秒后再试</string>
+    <string name="license_title">千里眼 · 需要激活</string>
+    <string name="license_title_expired">千里眼 · 授权已到期</string>
+    <string name="license_body">输入激活码，激活后才能让专家接入</string>
+    <string name="license_body_expired">输入新的激活码继续使用</string>
+    <string name="license_placeholder">激活码</string>
+    <string name="license_button">激活</string>
+    <string name="license_button_checking">验证中</string>
+    <string name="license_checking">正在验证…</string>
+    <string name="license_error_empty">先输入激活码</string>
+    <string name="license_error_invalid">激活码不对 · 核对后再试</string>
+    <string name="license_error_used">这个激活码已在别的设备上用过</string>
+    <string name="license_error_expired">这个激活码已过期</string>
+    <string name="license_error_network">连不上激活服务器 · 检查头显能不能上网</string>
+    <string name="license_error_server">激活服务器出错 · 稍后再试</string>
+    <string name="license_foot">激活时头显需要能上网</string>
+    <string name="license_badge">已激活</string>
+    <string name="license_badge_days">已激活 · 还剩 %1$d 天</string>
 
     <!-- 通话条状态 -->
     <string name="strip_live">直播 · 通话中</string>

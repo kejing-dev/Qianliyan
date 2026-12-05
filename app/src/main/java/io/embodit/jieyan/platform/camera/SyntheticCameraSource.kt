@@ -52,6 +52,7 @@ class SyntheticCameraSource(@Suppress("unused") private val context: Context) : 
                 val h = handler ?: return
                 val t0 = SystemClock.elapsedRealtime()
                 draw(t0)
+                listener?.onRawFrame(bitmap, t0)
                 out.reset()
                 bitmap.compress(Bitmap.CompressFormat.JPEG, QUALITY, out)
                 listener?.onFrame(out.toByteArray(), t0)

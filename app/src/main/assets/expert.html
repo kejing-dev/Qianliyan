@@ -148,7 +148,7 @@
 <section id="gate" class="screen" data-state="empty">
   <div class="card">
     <h1>连接到现场</h1>
-    <p>在头显的配对卡上看 4 位 PIN，输入后连接。</p>
+    <p id="gate-sub">在头显的配对卡上看 4 位 PIN，输入后连接。</p>
     <div class="field" id="pin-field"><input id="pin" inputmode="numeric" maxlength="4" placeholder="····" autocomplete="off" autofocus></div>
     <div class="errline" id="gate-err"></div>
     <button class="btn primary" id="connect" disabled>连接</button>
@@ -225,11 +225,16 @@
   const fctx = frameC.getContext('2d'), ictx = inkC.getContext('2d');
   const REF_W = 1280;
   const isLocal = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+  // Cloud mode (design/cloud.md): the page came from the cloud server (cloud/server.js), not from the headset.
+  // The link is then WebRTC — picture and voice as media tracks, this same JSON protocol on a data channel —
+  // and the PIN is the 6-digit code on the pairing card. Everything below `open()` / `send()` is shared.
+  const CLOUD = window.QLY_CLOUD || null;
+  const PIN_LEN = CLOUD ? (CLOUD.codeLength || 6) : 4;
 
   // ---------------- state (mirror of the headset) ----------------
   let ws = null, session = sessionStorage.getItem('jieyan.session') || null, pin = sessionStorage.getItem('jieyan.pin') || '';
   let phase = 'lobby', share = true, workerPen = false, data = 'normal', reason = 'readback', fadeOn = false;
-  let workerMuted = false, workerMic = true, link = isLocal ? 'usb' : 'wifi', demo = false;
+  let workerMuted = false, workerMic = true, link = CLOUD ? 'cloud' : (isLocal ? 'usb' : 'wifi'), demo = false;
   let strokes = [];           // {id, owner, color, width, pts:[[x,y]], endedAt}
   let live = null;            // my stroke under the mouse
   let color = '#FFE14D', width = 7;
@@ -253,9 +258,13 @@
 
   // ---------------- gate ----------------
   const pinInput = $('pin'), connectBtn = $('connect'), gateErr = $('gate-err'), pinField = $('pin-field');
-  pinInput.addEventListener('input', () => { pinInput.value = pinInput.value.replace(/\D/g,'').slice(0,4); connectBtn.disabled = pinInput.value.length !== 4; pinField.classList.remove('error'); gateErr.textContent=''; });
-  pinInput.addEventListener('keydown', e => { if (e.key === 'Enter' && pinInput.value.length === 4) connect(); });
+  pinInput.addEventListener('input', () => { pinInput.value = pinInput.value.replace(/\D/g,'').slice(0,PIN_LEN); connectBtn.disabled = pinInput.value.length !== PIN_LEN; pinField.classList.remove('error'); gateErr.textContent=''; });
+  pinInput.addEventListener('keydown', e => { if (e.key === 'Enter' && pinInput.value.length === PIN_LEN) connect(); });
   connectBtn.addEventListener('click', connect);
+  if (CLOUD) {
+    $('gate-sub').textContent = '在头显的配对卡上看 ' + PIN_LEN + ' 位连接码，输入后连接。两边不用在同一个网络。';
+    pinInput.maxLength = PIN_LEN; pinInput.placeholder = '·'.repeat(PIN_LEN); pinInput.style.letterSpacing = '7px';
+  }
   if (!window.isSecureContext) $('gate-note').textContent = '这个地址只能看画面和画笔；要通话请用 https 地址或 USB 打开 localhost:8765。';
 
   function showGate(state, msg){
@@ -275,6 +284,7 @@
 
   // ---------------- socket ----------------
   function open(isReconnect){
+    if (CLOUD) { rtc.open(isReconnect); return; }
     if (ws) { try { ws.onclose = null; ws.close(); } catch(e){} ws = null; }
     const url = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws';
     let s;
@@ -291,12 +301,175 @@
     audio.closeLink();
     if (ended) return;
     if (session && wantReconnect) { setState('reconnecting'); if (!reconnectTimer) reconnectTimer = setInterval(() => open(true), 2000); }
-    else if (!gate.classList.contains('hidden')) { /* still at the gate */ }
+    else if (!gate.classList.contains('hidden')) { if (CLOUD && pin && gate.dataset.state !== 'pinError') gateErr.textContent = '没连上，检查网络后再点连接'; }
     else showGate('disconnected', '连接已断开');
   }
   function stopReconnect(){ if (reconnectTimer) { clearInterval(reconnectTimer); reconnectTimer = null; } }
 
-  function send(o){ if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
+  function send(o){ if (CLOUD) { rtc.send(o); return; } if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
+
+  // ---------------- cloud link: signalling (wss /signal) + WebRTC ----------------
+  // The headset is the offerer: it adds its picture and microphone and opens the data channel `qly`.
+  // This page asks for an offer with `restart` whenever it has no working link (first join, after a drop).
+  const rtc = (function(){
+    let sig = null, pc = null, dc = null, ice = [], hostHere = false, reconnecting = false, lastAsk = -1e9, discTimer = null, bgTimer = null;
+    let resume = sessionStorage.getItem('jieyan.resume') || null, micTrack = null, route = null, pumping = false, lastVideoT = -1;
+    let early = [];   // ICE candidates that arrived before the offer was applied
+    // QA: ?relay=1 lets only TURN-relayed candidates through (proves the relay works without a second network);
+    // ?relay=tls also drops every relay address but TURN over TLS (what a network that only lets 443 out would use)
+    const relayMode = new URLSearchParams(location.search).get('relay');
+    const relayOnly = relayMode === '1' || relayMode === 'tls';
+    const onlyTls = list => relayMode !== 'tls' ? list : list.map(s => ({...s, urls: [].concat(s.urls).filter(u => u.startsWith('turns:'))})).filter(s => s.urls.length);
+    const video = document.createElement('video');
+    video.muted = true; video.playsInline = true; video.autoplay = true;
+    video.style.cssText = 'position:fixed;width:2px;height:2px;opacity:0;pointer-events:none;left:0;bottom:0';
+    document.body.appendChild(video);
+
+    const linked = () => !!dc && dc.readyState === 'open';
+    function sigSend(o){ if (sig && sig.readyState === 1) sig.send(JSON.stringify(o)); }
+    function open(isReconnect){
+      reconnecting = !!isReconnect;
+      if (sig && sig.readyState <= 1) { askOffer(); return; }
+      let s;
+      try { s = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/signal'); } catch(e) { onClosed(); return; }
+      sig = s;
+      s.onopen = () => sigSend({t:'join', code: pin, resume});
+      s.onmessage = ev => { let m; try { m = JSON.parse(ev.data); } catch(e) { return; } onSignal(m); };
+      s.onclose = () => {
+        if (sig !== s) return;
+        sig = null; hostHere = false;
+        // the media link does not need the signalling socket: keep talking, get the socket back quietly
+        if (linked()) { clearTimeout(bgTimer); bgTimer = setTimeout(() => { if (!sig && linked()) open(true); }, 2000); }
+        else onClosed();
+      };
+      s.onerror = () => {};
+    }
+    function askOffer(){
+      if (linked() || !hostHere) return;
+      const now = performance.now();
+      if (now - lastAsk < 4000) return;          // one negotiation at a time
+      lastAsk = now; sigSend({t:'restart'});
+    }
+    function onSignal(m){
+      switch (m.t) {
+        case 'joined':
+          resume = m.resume; sessionStorage.setItem('jieyan.resume', resume); ice = onlyTls(m.ice || []); hostHere = !!m.host; lastAsk = -1e9;
+          if (!hostHere && !gate.classList.contains('hidden')) gateErr.textContent = '找到会话了，头显暂时离线，等它回来…';
+          askOffer(); break;
+        case 'peer':
+          hostHere = !!m.on;
+          if (m.gone) roomGone(); else if (m.on) { lastAsk = -1e9; askOffer(); }
+          break;
+        case 'ice': ice = m.ice ? onlyTls(m.ice) : ice; break;
+        case 'offer': onOffer(m); break;
+        case 'candidate':
+          if (!m.candidate) break;
+          if (pc && pc.remoteDescription) pc.addIceCandidate(m.candidate).catch(() => {}); else early.push(m.candidate);
+          break;
+        case 'reject':
+          dropSig();
+          if (m.reason === 'code' && session) roomGone();      // reconnecting to a room that no longer exists
+          else onJson({t:'reject', reason: m.reason === 'code' ? 'pin' : m.reason});
+          break;
+      }
+    }
+    function roomGone(){
+      close();
+      if (ended) return;
+      wantReconnect = false; stopReconnect(); audio.hangup(); session = null; sessionStorage.removeItem('jieyan.session');
+      showGate('disconnected', '连接已断开');
+    }
+    async function onOffer(m){
+      closePc(); early = [];
+      const p = new RTCPeerConnection({iceServers: ice, iceTransportPolicy: relayOnly ? 'relay' : 'all'});
+      pc = p;
+      p.onicecandidate = e => { if (e.candidate) sigSend({t:'candidate', candidate: e.candidate.toJSON()}); };
+      p.ontrack = e => {
+        if (e.track.kind === 'video') { video.srcObject = new MediaStream([e.track]); video.play().catch(() => {}); pump(); }
+        else audio.onRemoteTrack(e.track);
+      };
+      p.ondatachannel = e => {
+        const c = e.channel; dc = c;
+        c.onopen = () => c.send(JSON.stringify({t:'hello', pin, session: reconnecting ? session : null, client:'web', ua: navigator.userAgent}));
+        c.onmessage = ev => { if (typeof ev.data !== 'string') return; let j; try { j = JSON.parse(ev.data); } catch(e) { return; } onJson(j); };
+        c.onclose = () => { if (dc === c) linkDown(); };
+      };
+      p.onconnectionstatechange = () => {
+        if (pc !== p) return;
+        const st = p.connectionState;
+        if (st === 'connected') { clearTimeout(discTimer); readRoute(p); }
+        else if (st === 'failed' || st === 'closed') linkDown();
+        else if (st === 'disconnected') { clearTimeout(discTimer); discTimer = setTimeout(() => { if (pc === p && p.connectionState !== 'connected') linkDown(); }, 4000); }
+      };
+      try {
+        await p.setRemoteDescription({type:'offer', sdp: m.sdp});
+        for (const c of early.splice(0)) p.addIceCandidate(c).catch(() => {});
+        // our voice goes back on the audio line the headset offered; without a microphone yet the line stays open
+        // (sendrecv with no track) so a later grant needs no new negotiation
+        const tr = p.getTransceivers().find(t => t.receiver && t.receiver.track && t.receiver.track.kind === 'audio');
+        if (tr) { tr.direction = 'sendrecv'; if (micTrack) await tr.sender.replaceTrack(micTrack); }
+        await p.setLocalDescription(await p.createAnswer());
+        if (pc === p) sigSend({t:'answer', sdp: p.localDescription.sdp});
+      } catch(e) { console.warn('rtc', e); if (pc === p) linkDown(); }
+    }
+    function closePc(){
+      clearTimeout(discTimer);
+      if (dc) { dc.onclose = null; dc.onmessage = null; try { dc.close(); } catch(e){} dc = null; }
+      if (pc) { pc.onconnectionstatechange = null; pc.ontrack = null; pc.ondatachannel = null; pc.onicecandidate = null; try { pc.close(); } catch(e){} pc = null; }
+      route = null;
+    }
+    function linkDown(){ if (!pc && !dc) return; closePc(); lastAsk = -1e9; onClosed(); }
+    function dropSig(){ clearTimeout(bgTimer); if (sig) { const s = sig; sig = null; s.onclose = null; try { s.close(); } catch(e){} } hostHere = false; }
+    function close(){ closePc(); dropSig(); resume = null; sessionStorage.removeItem('jieyan.resume'); }
+    function setMic(track){
+      micTrack = track;
+      const tr = pc && pc.getTransceivers().find(t => t.receiver && t.receiver.track && t.receiver.track.kind === 'audio');
+      if (tr) tr.sender.replaceTrack(track).catch(() => {});
+    }
+    // the picture: decoded by the browser, copied onto the same canvas the LAN frames are drawn on
+    function pump(){
+      if (pumping) return; pumping = true;
+      const step = (now, md) => {
+        if (!pc) { pumping = false; return; }
+        if (video.readyState >= 2 && video.videoWidth && (md || video.currentTime !== lastVideoT)) {
+          lastVideoT = video.currentTime;
+          fctx.drawImage(video, 0, 0, frameC.width, frameC.height);
+          // "约": time in the browser (receive -> shown) plus half the round trip; capture and encode on the headset are not in it
+          let l = null;
+          if (md && md.receiveTime && md.expectedDisplayTime && rtt != null) l = Math.max(0, md.expectedDisplayTime - md.receiveTime) + rtt / 2;
+          markFrame(l);
+        }
+        next();
+      };
+      const next = () => { if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(step); else requestAnimationFrame(t => step(t, null)); };
+      next();
+    }
+    async function readRoute(p){
+      try {
+        const stats = await p.getStats(); let pair = null;
+        stats.forEach(r => { if (r.type === 'transport' && r.selectedCandidatePairId) pair = stats.get(r.selectedCandidatePairId); });
+        if (!pair) stats.forEach(r => { if (r.type === 'candidate-pair' && r.nominated && r.state === 'succeeded') pair = r; });
+        if (!pair || pc !== p) return;
+        const l = stats.get(pair.localCandidateId) || {}, r = stats.get(pair.remoteCandidateId) || {};
+        route = {local: l.candidateType, remote: r.candidateType, protocol: l.relayProtocol || l.protocol, relay: l.candidateType === 'relay' || r.candidateType === 'relay'};
+      } catch(e) {}
+    }
+    /** QA: what actually flows in (packets, codec, size), from the connection's statistics. */
+    async function stats(){
+      if (!pc) return null;
+      const out = {}, all = await pc.getStats();
+      all.forEach(r => {
+        if (r.type !== 'inbound-rtp') return;
+        const codec = r.codecId && all.get(r.codecId);
+        out[r.kind] = {packets: r.packetsReceived, bytes: r.bytesReceived, lost: r.packetsLost, codec: codec ? codec.mimeType : null,
+          ...(r.kind === 'video' ? {width: r.frameWidth, height: r.frameHeight, fps: r.framesPerSecond, decoded: r.framesDecoded} : {level: r.audioLevel})};
+      });
+      return out;
+    }
+    return { open, close, linked, setMic, relayOnly, stats,
+      send: o => { if (linked()) dc.send(JSON.stringify(o)); },
+      route: () => route, state: () => ({sig: sig ? sig.readyState : -1, pc: pc ? pc.connectionState : 'none', ice: pc ? pc.iceConnectionState + '/' + pc.iceGatheringState + '/' + pc.signalingState : 'none', dc: dc ? dc.readyState : 'none', hostHere, route, relayOnly}) };
+  })();
 
   function setImage(m){
     if (m.imageW) { imgW = m.imageW; imgH = m.imageH; }
@@ -321,9 +494,11 @@
         break;
       case 'reject':
         wantReconnect = false; stopReconnect();
-        if (m.reason === 'pin') showGate('pinError', 'PIN 不对，再看一眼头显上的数字');
-        else if (m.reason === 'locked') showGate('pinError', '连错 5 次，60 秒后再试');
+        if (CLOUD) rtc.close();
+        if (m.reason === 'pin') showGate('pinError', CLOUD ? '连接码不对，再看一眼头显上的数字' : 'PIN 不对，再看一眼头显上的数字');
+        else if (m.reason === 'locked') showGate('pinError', CLOUD ? '试错次数太多，过几分钟再试' : '连错 5 次，60 秒后再试');
         else if (m.reason === 'busy') showGate('empty', '已有协助者连接');
+        else if (m.reason === 'license') showGate('empty', '头显端还没激活，激活后再连');
         else showGate('empty', '被拒绝：' + m.reason);
         if (!session) sessionStorage.removeItem('jieyan.session');
         break;
@@ -342,7 +517,7 @@
       case 'pointer': break;
       case 'pen': workerPen = !!m.on; setChips(); break;
       case 'fade': fadeOn = !!m.on; setFadeUi(); break;
-      case 'end': ended = true; wantReconnect = false; stopReconnect(); audio.hangup(); session = null; sessionStorage.removeItem('jieyan.session'); showGate('sessionEnded', m.reason === 'expert' ? '' : '会话已结束'); break;
+      case 'end': ended = true; wantReconnect = false; stopReconnect(); audio.hangup(); if (CLOUD) rtc.close(); session = null; sessionStorage.removeItem('jieyan.session'); showGate('sessionEnded', m.reason === 'expert' ? '' : '会话已结束'); break;
       case 'pong': {
         const now = performance.now(); rtt = Math.round(now - m.ts);
         // clock offset from the fastest recent round trip (headset elapsedRealtime minus page clock)
@@ -365,6 +540,11 @@
       // latency = shown now - read back on the headset (the VST exposure before the readback is not in it: "约")
       if (clockOffset != null) { const l = performance.now() - (ts - clockOffset); if (l > -50 && l < 5000) latency = latency == null ? l : latency * 0.85 + l * 0.15; }
     }).catch(() => {});
+    markFrame(null);
+  }
+  /** One picture shown (either link). [l]: the cloud link's latency estimate in ms, or null. */
+  function markFrame(l){
+    if (l != null && l < 5000) latency = latency == null ? l : latency * 0.85 + l * 0.15;
     lastFrameAt = performance.now(); frames++; hadFrames = true;
     if (data === 'stale') { data = 'normal'; setState(phase); }
   }
@@ -413,9 +593,15 @@
   function metaText(){
     const live = phase === 'live' && data !== 'stale' && data !== 'error' && data !== 'starting';
     const l = latency == null ? '—' : Math.round(latency / 10) * 10;
-    const via = link === 'usb' ? 'USB' : 'Wi-Fi';
+    const via = viaText();
     if (!live) return '— fps · ' + via;
     return fps + ' fps · 约 ' + l + ' ms · ' + via;
+  }
+  function viaText(){
+    if (link === 'usb') return 'USB';
+    if (!CLOUD) return 'Wi-Fi';
+    const r = rtc.route();
+    return r ? (r.relay ? '公网 · 中继' : '公网 · 直连') : '公网';
   }
 
   // retry (T16): at least 3 s between two tries, counted down on the key
@@ -427,7 +613,7 @@
   }
 
   // ---------------- voice (v3 §2.1): /audio, 16 kHz PCM16, 20 ms packets ----------------
-  const audio = (function(){
+  function lanAudio(){
     const RATE = 16000, FRAME = 320, PRIME = 960, CAP = 3200;
     let ctx = null, mic = null, capNode = null, playNode = null, aws = null, retryTimer = null, seq = 0, lastMutedSent = 0;
     let micState = window.isSecureContext && navigator.mediaDevices ? 'unknown' : 'insecure';
@@ -577,7 +763,108 @@
       levels: () => ({self: selfLevel, remote: remoteLevel, speaking: performance.now() < remoteSpeakUntil}),
       ctxState: () => ctx ? ctx.state : 'none', linked: () => !!aws && aws.readyState === 1 });
     return api;
-  })();
+  }
+
+  // ---------------- voice, cloud link: WebRTC audio tracks (Opus, the browser's own echo canceller and jitter buffer) ----------------
+  function cloudAudio(){
+    let ctx = null, mic = null, micTrack = null, remote = null, selfAn = null, remoteAn = null, live = false, linkedOnce = false, wasRunning = false;
+    let micState = window.isSecureContext && navigator.mediaDevices ? 'unknown' : 'insecure';
+    let selfLevel = 0, remoteLevel = 0, remoteSpeakUntil = 0, remoteAbove = 0, selfSpeakUntil = 0;
+    const el = document.createElement('audio'); el.autoplay = true;
+    const api = { muted: false, mutePending: false, halfDuplex: false };
+    const buf = new Float32Array(512);
+    function level(an){
+      if (!an) return 0;
+      an.getFloatTimeDomainData(buf); let s = 0; for (let i = 0; i < buf.length; i++) s += buf[i] * buf[i];
+      const rms = Math.sqrt(s / buf.length) || 1e-6; return Math.max(0, Math.min(1, (20 * Math.log10(rms) + 50) / 40));
+    }
+    function tap(stream){ if (!ctx) return null; try { const an = ctx.createAnalyser(); an.fftSize = 512; ctx.createMediaStreamSource(stream).connect(an); return an; } catch(e) { return null; } }
+    async function unlock(withMic){
+      try {
+        if (!ctx) { ctx = new (window.AudioContext || window.webkitAudioContext)(); ctx.onstatechange = () => render(); }
+        if (ctx.state !== 'running') await ctx.resume();
+      } catch(e) { console.warn('audio', e); }
+      if (remote) { el.play().catch(() => {}); if (!remoteAn) remoteAn = tap(remote); }
+      if (withMic && !micTrack && micState !== 'insecure') {
+        try {
+          mic = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1}});
+          micTrack = mic.getAudioTracks()[0]; micTrack.enabled = !api.muted; selfAn = tap(mic); micState = 'ok';
+          rtc.setMic(micTrack);
+        } catch(e) { micState = 'denied'; console.warn('mic', e); }
+      }
+      send({t:'mic', state: micState === 'unknown' ? 'ok' : micState});
+      render();
+    }
+    function onRemoteTrack(track){
+      remote = new MediaStream([track]); el.srcObject = remote; remoteAn = tap(remote);
+      el.play().then(render, render);
+    }
+    function openLink(){
+      live = true;
+      if (!linkedOnce) { linkedOnce = true; chime(true); }
+      send({t:'mic', state: micState === 'unknown' ? 'ok' : micState}); send({t:'mute', on: api.muted}); render();
+    }
+    function closeLink(){ live = false; remoteAn = null; remote = null; el.srcObject = null; render(); }
+    function hangup(){
+      closeLink(); chime(false); linkedOnce = false;
+      if (mic) { mic.getTracks().forEach(t => t.stop()); mic = null; micTrack = null; selfAn = null; rtc.setMic(null); if (micState === 'ok') micState = 'unknown'; }
+    }
+    function chime(rising){
+      if (!ctx || ctx.state !== 'running') return;
+      const t0 = ctx.currentTime, o = ctx.createOscillator(), g = ctx.createGain();
+      o.frequency.setValueAtTime(rising ? 660 : 880, t0); o.frequency.setValueAtTime(rising ? 880 : 660, t0 + 0.15);
+      g.gain.setValueAtTime(0, t0); g.gain.linearRampToValueAtTime(0.18, t0 + 0.01); g.gain.setValueAtTime(0.18, t0 + 0.27); g.gain.linearRampToValueAtTime(0, t0 + 0.3);
+      o.connect(g); g.connect(ctx.destination); o.start(t0); o.stop(t0 + 0.32);
+    }
+    function setMuted(on, tell){
+      api.muted = on; if (micTrack) micTrack.enabled = !on;
+      if (tell) { api.mutePending = true; send({t:'mute', on}); setTimeout(() => api.mutePending = false, 600); }
+      render();
+    }
+    const linked = () => live && rtc.linked();
+    const blocked = () => !!remote && (el.paused || !ctx || ctx.state !== 'running');
+    function render(){
+      const inCall = !con.classList.contains('hidden') && (phase === 'live' || phase === 'paused');
+      const canTalk = micState === 'ok' || micState === 'unknown';
+      const btn = $('mic-btn');
+      btn.disabled = !inCall || phase === 'reconnecting' || !canTalk || !linked();
+      btn.classList.toggle('muted', api.muted && canTalk);
+      $('mic-slash').classList.toggle('hidden', !(api.muted || !canTalk));
+      $('mic-text').textContent = api.muted ? '已静音' : '静音';
+      const bar = $('mic-bar'), act = $('mic-bar-act');
+      if (inCall && micState === 'insecure') {
+        bar.classList.remove('hidden'); act.classList.add('hidden');
+        $('mic-bar-text').textContent = '这个地址浏览器不给开麦克风，只能听。请用 https 地址打开。';
+      } else if (inCall && micState === 'denied') {
+        bar.classList.remove('hidden'); act.classList.remove('hidden'); act.textContent = '重试';
+        $('mic-bar-text').textContent = '浏览器拦了麦克风：点地址栏左侧 🔒 → 麦克风 → 允许，再点 [重试]';
+        act.onclick = () => { micState = 'unknown'; unlock(true); };
+      } else bar.classList.add('hidden');
+      $('hc-muted').classList.toggle('hidden', !(inCall && workerMuted));
+      $('hc-voice').classList.add('hidden');          // voice shares the one WebRTC link: it never drops alone
+      $('hc-nomic').classList.toggle('hidden', !(inCall && !workerMic));
+      $('chip-unmute').classList.toggle('hidden', !(inCall && blocked()));
+    }
+    setInterval(() => {
+      const now = performance.now();
+      const inCall = phase === 'live' || phase === 'paused';
+      remoteLevel = linked() ? level(remoteAn) : 0;
+      if (remoteLevel >= 0.35) { if (!remoteAbove) remoteAbove = now; if (now - remoteAbove >= 100) remoteSpeakUntil = now + 300; } else remoteAbove = 0;
+      selfLevel = api.muted ? 0 : Math.max(level(selfAn), selfLevel * 0.8);
+      if (selfLevel >= 0.35) selfSpeakUntil = now + 300;
+      $('hc-speaking').classList.toggle('hidden', !(inCall && linked() && !workerMuted && now < remoteSpeakUntil));
+      $('mic-ring').style.opacity = (!api.muted && linked() && micState === 'ok') ? Math.min(1, 0.1 + selfLevel) * (now < selfSpeakUntil ? 1 : 0.6) : 0;
+      const running = !!ctx && ctx.state === 'running';
+      if (running !== wasRunning) { wasRunning = running; render(); }
+    }, 50);
+    Object.defineProperty(api, 'micState', { get: () => micState, set: v => { micState = v; render(); } });
+    Object.assign(api, { unlock, openLink, closeLink, hangup, setMuted, render, chime, onRemoteTrack,
+      suspend: () => { el.pause(); return ctx ? ctx.suspend().then(render) : render(); },
+      levels: () => ({self: selfLevel, remote: remoteLevel, speaking: performance.now() < remoteSpeakUntil}),
+      ctxState: () => ctx ? ctx.state : 'none', linked });
+    return api;
+  }
+  const audio = CLOUD ? cloudAudio() : lanAudio();
 
   $('mic-btn').addEventListener('click', () => audio.setMuted(!audio.muted, true));
   document.addEventListener('keydown', ev => { if (ev.key.toLowerCase() === 'm' && !ev.ctrlKey && !ev.metaKey && !con.classList.contains('hidden') && document.activeElement !== pinInput) { if (!$('mic-btn').disabled) audio.setMuted(!audio.muted, true); } });
@@ -658,7 +945,7 @@
   const dlg = $('end-dialog');
   $('end-btn').addEventListener('click', () => dlg.showModal());
   $('dlg-cancel').addEventListener('click', () => dlg.close());
-  $('dlg-end').addEventListener('click', () => { dlg.close(); ended = true; wantReconnect = false; stopReconnect(); send({t:'end'}); audio.hangup(); session = null; sessionStorage.removeItem('jieyan.session'); setTimeout(() => showGate('sessionEnded', '会话已结束'), 150); });
+  $('dlg-end').addEventListener('click', () => { dlg.close(); ended = true; wantReconnect = false; stopReconnect(); send({t:'end'}); audio.hangup(); session = null; sessionStorage.removeItem('jieyan.session'); setTimeout(() => { if (CLOUD) rtc.close(); showGate('sessionEnded', '会话已结束'); }, 150); });
 
   // snackbar (E2)
   let snackTimer = null;
@@ -683,7 +970,7 @@
     }
     const stale = phase === 'live' && share && data === 'normal' && lastFrameAt && now - lastFrameAt > 3000;
     if (stale) { data = 'stale'; setState(phase); }
-    const meta = $('meta'); meta.textContent = lowFps && phase === 'live' && data === 'normal' ? '卡顿 ' + fps + ' fps · 约 ' + (latency == null ? '—' : Math.round(latency / 10) * 10) + ' ms · ' + (link === 'usb' ? 'USB' : 'Wi-Fi') : metaText();
+    const meta = $('meta'); meta.textContent = lowFps && phase === 'live' && data === 'normal' ? '卡顿 ' + fps + ' fps · 约 ' + (latency == null ? '—' : Math.round(latency / 10) * 10) + ' ms · ' + viaText() : metaText();
     meta.classList.toggle('low', lowFps && phase === 'live');
     if (fadeOn || pointer) draw();
   }, 250);
@@ -692,13 +979,16 @@
   window.jieyan = {
     state: () => ({phase, share, workerPen, data, reason, fadeOn, strokes: strokes.length, session, fps, lowFps, latency: latency == null ? null : Math.round(latency), link, demo,
                    aspect: +(getComputedStyle(document.documentElement).getPropertyValue('--ar')), mic: audio.micState, muted: audio.muted, workerMuted, workerMic,
-                   audioLinked: audio.linked(), audioCtx: audio.ctxState(), levels: audio.levels(), secureContext: window.isSecureContext}),
+                   audioLinked: audio.linked(), audioCtx: audio.ctxState(), levels: audio.levels(), secureContext: window.isSecureContext,
+                   cloud: !!CLOUD, rtc: CLOUD ? rtc.state() : null}),
     send,
     /** QA: force the page-only microphone states (E4 insecure, E5 denied) or back to ok. */
     forceMic: s => { audio.micState = s; send({t:'mic', state: s}); },
     /** QA: E7 — suspend playback as after a refresh without a gesture. */
     suspendAudio: () => audio.suspend(),
-    halfDuplex: on => { audio.halfDuplex = !!on; }
+    halfDuplex: on => { audio.halfDuplex = !!on; },
+    /** QA, cloud link: inbound packets / codec / picture size. */
+    rtcStats: () => CLOUD ? rtc.stats() : Promise.resolve(null)
   };
 
   // ---------------- start ----------------
@@ -707,7 +997,7 @@
     wantReconnect = true; showConsole(); setState('reconnecting'); open(true); audio.unlock(false);
   } else {
     showGate('empty', '');
-    maybeSecureHint();
+    if (!CLOUD) maybeSecureHint();
   }
 })();
 </script>

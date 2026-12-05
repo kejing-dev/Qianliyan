@@ -150,6 +150,7 @@ class VstReadbackCameraSource(
                         }
                         val readMs = SystemClock.elapsedRealtime() - readStart
                         bitmap.setHasAlpha(false)
+                        listener.onRawFrame(bitmap, readStart)
                         val encStart = SystemClock.elapsedRealtime()
                         out.reset()
                         bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
